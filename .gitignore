@@ -1,0 +1,21 @@
+.venv/
+gallery/
+__pycache__/
+*.pyc
+.DS_Store
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# astroquery caches
+astropy/
+.astropy/
+*.astropy_cache/
+
+# personal permission overrides, not shared
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# local tuning scratch renders, not worth versioning
+.scratch/

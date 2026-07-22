@@ -1,0 +1,89 @@
+phase: 3_complete
+date: 2026-07-18
+defaults_locked: true
+
+# --- Phase 3: MAST / Hubble (this session) ---
+mast: skyrender <target> --mast fetches real HST imagery instead of a survey.
+mast_pipeline: cone-search MAST -> pick richest SINGLE program+pointing near target
+  (instrument-ranked ACS/WFC,WFC3 first; centrality-biased) -> download drizzled
+  (calib_level>=2) science products -> reproject to common grid, crop to exposed
+  field, sigma-clip-stack co-located exposures -> composite.
+mast_color: filter selection is TIERED (see _pick_rgb):
+  1. broadband B/V/I  -> true-ish color, Lupton (mult=8, Q=8, tuned on real M51 ACS)
+  2. narrowband lines -> HUBBLE PALETTE (SII->R, Ha->G, OIII->B; wavelength-order
+     fallback so NII substitutes for SII). Composited with INDEPENDENT per-channel
+     asinh scaling (p99.5), NOT Lupton - these are isolated emission lines so there
+     is no true relative brightness to preserve, and Ha would drown the others.
+     This does NOT contradict the phase-2 anti-manual-composite finding.
+  3. three broadband by wavelength spread -> false color
+  4. single band -> grayscale
+  M8 takes tier 2: WFC3/UVIS prop 15449, F658N/F656N/F502N = NII/Ha/OIII.
+mast_grayscale: <3 filters -> single band, asinh, vmin=median/vmax=p99 over VALID
+  pixels (NaN border must be excluded or it washes white). vmax=p99 not p99.9:
+  p99.9 is dominated by a few bright giants and crushed M13's faint cluster stars;
+  p99 lets giants saturate and shows the population. Checked M8 nebula not regressed.
+mast_flags: --mast, --mast-filter F814W (force single filter), --mast-instrument ACS,
+  --frame detector|sky
+mast_frame: DEFAULT=detector. Drizzle resamples north-up so the detector rectangle sits
+  tilted with empty corners (M8 wasted 50%, M13 39%). _detector_angle recovers the tilt
+  from the valid-mask geometry (maximise bbox fill; WCS can't tell you - the grid IS
+  north-up), one angle applied to all channels so color stays registered.
+  M8 -43.00 deg 50%->94%; M13 +18.75 deg 61%->93%. --frame sky = north-up, and is the
+  ONLY mode whose pixels still match the recorded WCS (sidecar: wcs_valid_for_pixels).
+mast_fallback: explicit --mast ERRORS if no HST coverage (no silent survey fallback).
+  ONLY `random --mast` falls back to survey. This is deliberate.
+random_cmd: skyrender random [--mast] renders a random Messier (M1..M110).
+mast_scope: ONE deep footprint per target, NOT a full-galaxy mosaic (an ACS field
+  is ~3.4'). Result is a sharp Hubble FIELD, not the poster. M31 especially: no
+  single-frame Andromeda poster exists (Hubble field << galaxy); you get a bulge field.
+mast_verified_by_eye:
+  - M51: ACS/WFC BVI color - resolved stars, dust lanes, OB association. Good.
+    Detector-framed (+2.75 deg, fill 93%->93%: this field was already near-aligned).
+  - M8:  NOW COLOR. WFC3/UVIS narrowband NII/Ha/OIII, detector-framed (fill 94%).
+    Gold/amber Ha+NII, cyan OIII, dust pillars, bright Hourglass lower-left.
+    Stars render magenta - real narrowband-palette artifact, not a bug.
+    (grayscale F547M version still reproducible via --mast-filter F547M)
+  - M13: ACS/WFC F435W gray - globular core, resolved stars concentrating to center.
+    Good after vmax=p99 tuning; compared vs MAST ACS preview (prog 10775) - matches.
+  - M31: ACS/HRC BVI color - dense red bulge field + central cluster. Good (not poster).
+    Detector-framed (-18.25 deg, fill 60%->91%).
+gallery_state: all 4 targets now detector-framed and consistent. M8 has BOTH the
+  narrowband color render (current default) and the older F547M grayscale one.
+  - errors: bad name + no-coverage coord fail cleanly; random --mast (M48) fell back.
+mast_gotchas_fixed (all caught by LOOKING at output, see TUNING_NOTES.md):
+  - must use ONE instrument + ONE proposal_id at one pointing (else speckle / empty channel)
+  - exclude HAP skycell super-mosaics + cap product size 600MB (a "largest file" rule ate 7GB)
+  - reject white-light total/detection products; match filter token in filename
+  - single-band NaN border (rotated diamond ~50% NaN) poisons percentile -> use valid pixels
+mast_not_done: full-galaxy mosaicking (single footprint by design); JWST (Hubble focus);
+  sigma-clip multi-exposure stack coded but cap_per_filter=1 default so rarely exercised.
+new_files: skyrender/mast.py; tests/test_mast.py (18 unit tests, no network: filter/product
+  selection, narrowband palette tiers, detector-angle recovery). Full suite 19/19 green.
+
+# --- Phase 1/2 (still true) ---
+grayscale_defaults: stretch=linear, interval=percentile, percentile=99.0
+natural_palette: SDSS i/r/g lupton Q=4.0, stretch=67x sigma of R, per-channel black point;
+  falls back to DSS2 Red/Blue + synth green (0.5/0.5) when no SDSS
+infrared_palette: 2MASS K/H/J lupton Q=4.0 ; uv_palette: GALEX + synth green (not stress-tested)
+composite_manual: available (--composite manual) but inverts dominant color on real data; not default
+known_issues:
+  - M8 via 2MASS infrared renders as a bare starfield (near-IR misses the emission lines).
+    NOT tunable - bandpass physics. CLOSED by phase 3: M8 --mast gives WFC3/UVIS narrowband
+    color (NII/Ha/OIII Hubble palette). The long-running M8 thread from phase 2 is done.
+  - M42/nebulae broadband green is real physics; DSS2 scan-seam artifacts real; SDSS coverage
+    not guessable from Dec; saturated-star color spikes are real CCD blooming
+this_session: implemented + verified Phase 3 (MAST) end to end, then four rounds of
+  tuning driven by looking at the output:
+  1. mast.py + cli wiring (--mast/--mast-filter/--mast-instrument, random cmd); fixed
+     instrument-mixing, 7GB skycell runaway, total-product duplication, empty-channel bug
+  2. single-band vmax p99.9 -> p99 (bright giants were crushing M13); verified vs MAST's
+     own ACS preview of M13 (prog 10775)
+  3. --frame detector|sky, detector now DEFAULT (M8 50%->94%, M13 61%->93%, M31 60%->91%,
+     M51 93%->93%); all 4 gallery targets re-rendered detector-framed
+  4. narrowband tier -> M8 is now COLOR (Hubble palette), closing the phase-2 M8 thread
+  Docs synced: CAPABILITIES.md, README.md, CLAUDE.md, TUNING_NOTES.md, this file.
+  Temp MAST downloads cleaned each round.
+next_task: phase 4 (Fink/ANTARES alert streams) per roadmap. Remaining polish if preferred:
+  JWST via MAST; multi-tile mosaicking for the big galaxies; 2-filter color (currently a
+  2-filter pointing collapses to grayscale); exercise the sigma-clip multi-exposure stack
+  (coded but cap_per_filter=1 by default).

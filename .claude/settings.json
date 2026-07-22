@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(**)",
+      "Write(**)",
+      "Bash(./.venv/Scripts/skyrender.exe *)",
+      "Bash(./.venv/Scripts/python.exe *)",
+      "Bash(./.venv/Scripts/pytest.exe *)",
+      "Bash(git status *)",
+      "Bash(git diff *)"
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skyrender"
+version = "0.1.0"
+description = "CLI tool that fetches real astronomical survey imagery and renders it to PNG"
+requires-python = ">=3.11"
+dependencies = [
+    "astropy",
+    "astroquery",
+    "numpy",
+    "pillow",
+    "typer",
+    "reproject",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+skyrender = "skyrender.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["skyrender*"]
