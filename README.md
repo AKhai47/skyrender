@@ -7,6 +7,17 @@ exact parameters that produced it.
 
 No web UI, no alert streams.
 
+![M8, the Lagoon Nebula, in Hubble narrowband](docs/images/m8-hubble-narrowband.png)
+
+*M8 — `skyrender M8 --mast`. HST WFC3/UVIS narrowband (NII/Hα/OIII) composited
+in the Hubble palette, detector-framed. The magenta stars are a real artifact of
+narrowband compositing, not a bug.*
+
+| | |
+|---|---|
+| ![M13 globular cluster](docs/images/m13-hubble.png) | ![M51, the Whirlpool Galaxy](docs/images/m51-sdss.png) |
+| *M13 — `skyrender M13 --mast`. ACS/WFC F435W; only one filter at that pointing, so it renders grayscale.* | *M51 — `skyrender M51 --color`. SDSS i/r/g true color, Lupton composite.* |
+
 ## Setup from scratch
 
 Requires Python 3.11+.
