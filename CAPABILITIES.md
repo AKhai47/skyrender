@@ -124,6 +124,38 @@ common grid, crop to the exposed field, sigma-clip-stack co-located exposures
 tries Hubble first and falls back to survey data if HST has no coverage — the
 one place a MAST→survey fallback is allowed.
 
+## Testing
+
+`pip install -e ".[dev]"` then `pytest`. The default run is **unit-only and
+network-free** — 174 tests in <10s, no SkyView/MAST calls, no API quota. Any
+future live test must be marked `@pytest.mark.integration` (excluded by default;
+run with `pytest -m integration`).
+
+Line coverage (`pytest --cov=skyrender`), current:
+
+| Module | Coverage | Note |
+|---|---|---|
+| `render.py` | 100% | normalize/stretch/interval, PNG encoding, contact sheet |
+| `color.py` | 100% | alignment, black points, Lupton + manual compositing |
+| `gallery.py` | 100% | slugify, path layout, sidecar round-trips |
+| `stats.py` | 100% | |
+| `resolve.py` | 86% | |
+| `mast.py` | 46% | pure selection/geometry logic covered; download/load/reproject paths need the network |
+| `fetch.py` | 46% | request wrappers; the SkyView calls need the network |
+| `cli.py` | 41% | arg parsing + every error path + mode dispatch covered; the render orchestration bodies need the network |
+| **Total** | **56%** | |
+
+The uncovered lines are almost entirely the network I/O the unit suite
+deliberately doesn't touch (see the coverage `Missing` column). The pure logic —
+the parts that produced every visual bug this project has hit — is covered.
+
+**Regression tests** (`tests/test_regressions.py`) pin the five bugs previously
+found only by eye: mixed-instrument speckle, identical-channel "total" product,
+empty-blue-channel from merged proposals, NaN-poisoned percentiles (M8 washout),
+and over-aggressive vmax crushing the faint population (M13). Two were verified
+to fail when their fix is reverted. These are the highest-value tests here — each
+guards a bug that already cost real debugging time.
+
 ## Not implemented yet
 
 - JWST imagery (MAST has it; Hubble is the current focus)

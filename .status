@@ -1,8 +1,42 @@
-phase: 3_complete
-date: 2026-07-18
+phase: 3_complete + test_hardening
+date: 2026-07-23
 defaults_locked: true
 
-# --- Phase 3: MAST / Hubble (this session) ---
+# --- Test hardening (this session, 2026-07-23) ---
+testing: implemented TESTING_SPEC.md. Suite grew 19 -> 174 tests, still no network,
+  runs in <10s. Default `pytest` run is unit-only (pyproject addopts = -m 'not
+  integration'); no live integration tests exist yet but the marker is registered so
+  the default run stays network-free by construction.
+coverage: render.py/color.py/gallery.py/stats.py = 100%, resolve.py 86%, cli.py 41%,
+  fetch.py 46%, mast.py 46%, TOTAL 56%. Uncovered = the network I/O the unit suite
+  deliberately skips (download/reproject/SkyView-MAST calls). Pure logic fully covered.
+  Real numbers now in CAPABILITIES.md (## Testing) - not "N/N passing".
+new_test_files: tests/conftest.py (synthetic fixtures: synthetic_band, offset_band,
+  outlier_band, flat/all-nan/saturated, wcs_header, obs_table), test_render.py (40),
+  test_color.py (23), test_gallery.py (29), test_cli.py (50, typer CliRunner, resolve
+  + fetch stubbed, asserts on the JSON sidecar), test_regressions.py (13). test_mast.py
+  unchanged. Added pytest-cov to [dev]; [tool.pytest.ini_options] in pyproject.
+regressions_pinned: the 5 visual-only bugs are now guarded (test_regressions.py):
+  mixed-instrument speckle, identical "total" product in 2 channels, empty-blue-channel
+  from merged proposals, NaN-poisoned percentile (M8 washout), p99-vs-p99.9 faint-crush
+  (M13). VERIFIED 2 of 5 bite: reverted the finite-pixel stats fix (_asinh_valid) and the
+  (instrument,proposal) grouping fix, confirmed the matching test fails, restored both.
+tests_found_no_new_bugs: but surfaced 2 pre-existing quirks, pinned as characterization
+  tests rather than "fixed" silently (out of scope): (1) normalize() on raw all-NaN raises
+  a low-level ValueError/IndexError, not a friendly message - contract, cleaned upstream;
+  (2) --stretch/--interval are validated only on the grayscale path, so an invalid value
+  with --color/--mast isn't caught by the CLI (reaches normalize and raises there). Both
+  documented in the test docstrings. Candidate polish if we want the CLI airtight.
+known_minor_issues: NOT blockers, left as-is on purpose (2026-07-23); pinned as
+  characterization tests so a change is visible:
+  1. normalize() on raw all-NaN raises a low-level ValueError/IndexError, not a friendly
+     message. Only reachable by misuse (input is cleaned upstream). Cosmetic.
+  2. --stretch/--interval validated only on the grayscale path, so an invalid value with
+     --color/--mast isn't caught by the CLI - it reaches normalize() and raises there.
+     Still fails the render, just less cleanly. Fix = hoist the two checks above the
+     mode branches in cli.main(). Small, self-contained; do it when touching cli.py next.
+
+# --- Phase 3: MAST / Hubble (2026-07-18) ---
 mast: skyrender <target> --mast fetches real HST imagery instead of a survey.
 mast_pipeline: cone-search MAST -> pick richest SINGLE program+pointing near target
   (instrument-ranked ACS/WFC,WFC3 first; centrality-biased) -> download drizzled
@@ -58,7 +92,9 @@ mast_gotchas_fixed (all caught by LOOKING at output, see TUNING_NOTES.md):
 mast_not_done: full-galaxy mosaicking (single footprint by design); JWST (Hubble focus);
   sigma-clip multi-exposure stack coded but cap_per_filter=1 default so rarely exercised.
 new_files: skyrender/mast.py; tests/test_mast.py (18 unit tests, no network: filter/product
-  selection, narrowband palette tiers, detector-angle recovery). Full suite 19/19 green.
+  selection, narrowband palette tiers, detector-angle recovery).
+  [2026-07-23: suite expanded to 174 tests across 6 files - see the test-hardening block
+  at the top. test_mast.py itself is unchanged.]
 
 # --- Phase 1/2 (still true) ---
 grayscale_defaults: stretch=linear, interval=percentile, percentile=99.0

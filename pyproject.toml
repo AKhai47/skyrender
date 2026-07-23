@@ -17,10 +17,20 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pytest-cov"]
 
 [project.scripts]
 skyrender = "skyrender.cli:app"
 
 [tool.setuptools.packages.find]
 include = ["skyrender*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The default suite is unit-only and must run with no network. Any test that
+# hits SkyView/MAST live must be marked @pytest.mark.integration and is then
+# excluded by default: run the wired tests with `pytest -m integration`.
+addopts = "-m 'not integration'"
+markers = [
+    "integration: hits a live external service (SkyView/MAST); excluded by default",
+]
