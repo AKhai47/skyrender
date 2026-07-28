@@ -1,8 +1,20 @@
 phase: 3_complete + test_hardening
-date: 2026-07-23
+date: 2026-07-27
 defaults_locked: true
 
-# --- Test hardening (this session, 2026-07-23) ---
+# --- Repo / git (NEW: project is now on GitHub) ---
+repo: public at https://github.com/AKhai47/skyrender (owner AKhai47). Was untracked
+  local-only through phase 3; first commit + push happened 2026-07-21. Branch = main
+  (renamed from master). gh CLI v2.96 installed + authed as AKhai47. Commit/push freely.
+git_state: clean, main == origin/main. Commits: initial, README example images, test suite,
+  then this handoff update. Nothing in flight.
+gitignored (NOT on GitHub): .venv/, gallery/, .scratch/ (187MB tuning PNGs), .coverage,
+  caches, .claude/settings.local.json. README embeds 3 downsized renders from docs/images/.
+repo_open_items (cosmetic, user aware, not started): no LICENSE (public repo = all-rights-
+  reserved until one is added; MIT suggested); 6 process/scaffolding md files are public
+  (CLAUDE.md, TOKEN_EFFICIENCY.md, .status, PHASE{1,2,3}_SPEC.md); deps unpinned in pyproject.
+
+# --- Test hardening (2026-07-23, COMMITTED + PUSHED) ---
 testing: implemented TESTING_SPEC.md. Suite grew 19 -> 174 tests, still no network,
   runs in <10s. Default `pytest` run is unit-only (pyproject addopts = -m 'not
   integration'); no live integration tests exist yet but the marker is registered so
