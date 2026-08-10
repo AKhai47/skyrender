@@ -62,6 +62,14 @@ sigma-derived stretch misfires. Interval is p25 → true max, linear; see
   the Hubble narrowband palette ([NII]→R, Hα→G, [OIII]→B) from WFC3/UVIS.
 - **GALEX coverage is partial**, unlike DSS/2MASS/ROSAT, with no
   fallback coded for a UV gap.
+- **A wide SkyView mosaic can come back mostly empty, filled with zeros.**
+  Measured on a 10° 2MASS request at the galactic centre: **48.1% of the frame
+  is exactly 0**, with the gaps differing per band. Nothing detects this —
+  `clean_data` only handles NaN, and `projection_valid_mask` correctly returns
+  `None` because a Tan frame *is* fully on-sky; these are coverage gaps, not
+  projection geometry. Check the zero fraction before trusting any statistic
+  from a wide field. SkyView's `deedger` parameter (which the tool does not
+  currently pass) addresses tile background mismatch but cannot fill gaps.
 - A saturated SDSS star shows genuine colored diffraction spikes in
   every composite tried — confirmed as per-band CCD blooming via the
   alignment check, not a misalignment bug.

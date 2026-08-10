@@ -57,10 +57,30 @@ all_sky_verified_by_eye:
     docs/images/milkyway-allsky.png
   - Sgr A* Mellinger RGB, 20 deg, --composite shared: Sagittarius star cloud,
     Lagoon + Trifid red, dust lanes. docs/images/galactic-centre-optical.png
-all_sky_not_done: 2MASS near-IR galactic-centre field (10 deg) still unrendered -
-  first attempt came out black (see why_lupton_failed_allsky #1); the retry with
-  --composite shared was still fetching when the session ended. A 10 deg 2MASS
-  SkyView mosaic takes ~10-15 min. Data caches to .scratch/gc_2mass_1024.npy.
+2mass_10deg_is_half_empty: ABANDONED the 2MASS near-IR galactic-centre field, and
+  the reason is NOT stretch. Cached the data (.scratch/gc_2mass_1024.npy, ~30 min
+  fetch) and measured it: **48.1% of the 10 deg frame is exactly 0** - SkyView's
+  2MASS mosaic simply does not fill a request that wide. Zero-runs differ per
+  channel, so it is per-band tile coverage, not a shared footprint.
+  The first black render made it look like a stretch problem (sigma 254 -> the
+  locked 67x gives stretch 17003), and that IS real and is fixed by --composite
+  shared, but fixing it only reveals a half-empty frame with visible tile
+  banding. Not renderable at this size by any composite. Numbers: row-median
+  ranges 321.9-529.0 (1.6x) with no row-to-row jump >50 counts, so the banding
+  is tile-level background offset, moderate; the killer is the missing 48%.
+  Lead if anyone retries: SkyView has a `deedger` parameter (astroquery exposes
+  it, we never pass it) for exactly this background-mismatch case - but it
+  cannot invent the missing half. Better answer is a smaller field, or WISE.
+  The delivered galactic-centre close-up is OPTICAL (Mellinger) instead and is
+  better anyway: docs/images/galactic-centre-optical.png.
+zeros_are_not_always_data_THIRD_TIME: this project has now been bitten by
+  "zeros that are not data" three separate ways: MAST drizzle NaN border (that
+  one at least announced itself as NaN), Aitoff out-of-projection corners
+  (projection_valid_mask handles it), and now SkyView coverage gaps in a wide
+  mosaic. projection_valid_mask does NOT catch the third: the frame is Tan, so
+  the mask correctly returns None, and the gaps are missing coverage rather than
+  projection geometry. Any future wide-field work should check the zero
+  fraction before trusting a statistic.
 tests_now: 174 -> 207 (all pass, <10s). +10 color (projection_valid_mask,
   composite_shared), +6 fetch (_geometry_kwargs, pure), +15 cli (--all-sky,
   --projection/--coordinates validation, galactic placeholder end-to-end).
@@ -202,8 +222,9 @@ this_session: implemented + verified Phase 3 (MAST) end to end, then four rounds
   Docs synced: CAPABILITIES.md, README.md, CLAUDE.md, TUNING_NOTES.md, this file.
   Temp MAST downloads cleaned each round.
 next_task: phase 4 (Fink/ANTARES alert streams) per roadmap. Remaining polish if preferred:
-  finish the 2MASS galactic-centre IR field (see all_sky_not_done); mark
-  test_fetch.py integration (see test_suite_is_NOT_network_free);
+  expose SkyView's `deedger` param (same family as --projection/--coordinates,
+  helps wide mosaics); mark test_fetch.py integration (see
+  test_suite_is_NOT_network_free);
   JWST via MAST; multi-tile mosaicking for the big galaxies; 2-filter color (currently a
   2-filter pointing collapses to grayscale); exercise the sigma-clip multi-exposure stack
   (coded but cap_per_filter=1 by default).

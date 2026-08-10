@@ -539,3 +539,37 @@ black frame. Same fix, `--composite shared`.
   smudge. The intended picture.
 - **Sgr A\* Mellinger RGB** (20 deg, `--composite shared`): Sagittarius star
   cloud, Lagoon and Trifid in red, dust lanes. Good.
+
+### The 2MASS galactic-centre field: abandoned, and not for the reason it looked like
+
+Wanted a near-IR companion to the optical close-up — 10 degrees of 2MASS K/H/J
+on Sgr A\*, which should show the bulge through the dust. First render came out
+black, which looked like the `estimate_stretch` problem above: 10 degrees of
+crowded star field gives sigma = 254, and the locked `67x` multiple turns that
+into stretch = 17003. That diagnosis was right as far as it went, and
+`--composite shared` fixes it.
+
+Fixing it revealed the actual problem. Cached the data and measured it:
+
+- **48.1% of the frame is exactly 0.** SkyView's 2MASS mosaic does not fill a
+  request that wide. The zero runs differ per channel, so it is per-band tile
+  coverage rather than one shared footprint.
+- Row medians run 321.9 to 529.0 (1.6x) with **no** row-to-row jump above 50
+  counts — so the visible banding is tile-level background offset, and moderate.
+  The stripes look worse than they are because the aggressive stretch amplified
+  them and because J (median 28) sits an order of magnitude below K and H
+  (median 333) from extinction toward the centre.
+
+So the frame is half empty, and no composite fixes that. Abandoned in favour of
+the optical Mellinger close-up, which is the better picture anyway. If anyone
+retries: SkyView has a `deedger` parameter (astroquery exposes it; the tool has
+never passed it) aimed exactly at tile background mismatch — but it cannot
+invent the missing half. A smaller field, or WISE, is the better route.
+
+**Third instance of the same trap.** Zeros that are not data have now bitten
+this project three separate ways: the MAST drizzle NaN border (which at least
+announced itself as NaN), the Aitoff out-of-projection corners, and now SkyView
+coverage gaps. `projection_valid_mask` deliberately does not catch the third —
+the frame is Tan, so it is genuinely all on-sky, and the gaps are missing
+coverage rather than projection geometry. Check the zero fraction before
+trusting any statistic computed from a wide field.
