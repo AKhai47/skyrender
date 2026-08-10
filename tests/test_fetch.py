@@ -1,8 +1,61 @@
 import numpy as np
+import pytest
+from astropy import units as u
 
-from skyrender.fetch import fetch
+from skyrender.fetch import FetchError, _geometry_kwargs, fetch
 from skyrender.resolve import resolve
 
+
+# --------------------------------------------------------------------------
+# _geometry_kwargs — pure, no network
+# --------------------------------------------------------------------------
+
+def test_square_mode_still_sends_size_as_a_radius():
+    """Pins the long-standing factor of two.
+
+    astroquery doubles ``radius`` into SkyView's size, so --size 30 has always
+    meant a 60 arcmin field. Every tuned default and gallery render assumes it;
+    this test exists so nobody "fixes" it by accident.
+    """
+    kw = _geometry_kwargs(30.0, 1024, None)
+    assert kw["radius"] == 30.0 * u.arcmin
+    assert "width" not in kw and "height" not in kw
+    assert kw["pixels"] == "1024"
+
+
+def test_explicit_field_sends_width_and_height_verbatim():
+    """field_arcmin is the FULL extent — no doubling, unlike size_arcmin."""
+    kw = _geometry_kwargs(0, 2048, (360 * 60.0, 180 * 60.0))
+    assert kw["width"] == 360 * 60.0 * u.arcmin
+    assert kw["height"] == 180 * 60.0 * u.arcmin
+    assert "radius" not in kw
+
+
+def test_explicit_field_scales_pixels_to_keep_them_square():
+    kw = _geometry_kwargs(0, 2048, (360 * 60.0, 180 * 60.0))
+    assert kw["pixels"] == "2048,1024"
+
+
+def test_non_square_field_ratio_is_honoured():
+    kw = _geometry_kwargs(0, 900, (30.0, 10.0))
+    assert kw["pixels"] == "900,300"
+
+
+def test_field_pixel_count_never_rounds_to_zero():
+    """A very wide, very short field must still have at least one row."""
+    kw = _geometry_kwargs(0, 10, (10000.0, 1.0))
+    assert kw["pixels"] == "10,1"
+
+
+@pytest.mark.parametrize("field", [(0.0, 180.0), (360.0, 0.0), (-1.0, 10.0)])
+def test_non_positive_field_dimensions_are_rejected(field):
+    with pytest.raises(FetchError, match="must be positive"):
+        _geometry_kwargs(0, 1024, field)
+
+
+# --------------------------------------------------------------------------
+# live SkyView (network)
+# --------------------------------------------------------------------------
 
 def test_fetch_m51_returns_valid_2d_array():
     coord, _ = resolve("M51")

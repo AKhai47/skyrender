@@ -18,6 +18,13 @@ narrowband compositing, not a bug.*
 | ![M13 globular cluster](docs/images/m13-hubble.png) | ![M51, the Whirlpool Galaxy](docs/images/m51-sdss.png) |
 | *M13 — `skyrender M13 --mast`. ACS/WFC F435W; only one filter at that pointing, so it renders grayscale.* | *M51 — `skyrender M51 --color`. SDSS i/r/g true color, Lupton composite.* |
 
+![The Milky Way, all-sky](docs/images/milkyway-allsky.png)
+
+*The whole sky — `skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue" --pixels 4096`.
+Aitoff projection in galactic coordinates, so the plane lies flat across the
+middle. Galactic bulge at centre, the Great Rift dust lanes along the plane,
+both Magellanic Clouds lower right, Andromeda a smudge at left.*
+
 ## Setup from scratch
 
 Requires Python 3.11+.
@@ -107,6 +114,7 @@ skyrender M51 --palette infrared                        # 2MASS false color (imp
 skyrender M51 --palette uv                               # GALEX false color
 skyrender M51 --bands "2MASS-K,2MASS-H,2MASS-J"          # explicit R,G,B override (implies --color)
 skyrender M51 --color --composite manual                 # more vivid, non-photometric alternative
+skyrender M51 --color --composite shared                 # one curve for all channels; preserves hue
 ```
 
 `--color` auto-selects bands: SDSS true color (`SDSSi/r/g`) where it has
@@ -126,10 +134,64 @@ a real target (see the color section of `TUNING_NOTES.md`). Use `manual`
 for a punchier gallery look; use the `lupton` default when you actually
 care what color the thing is.
 
+`--composite shared` is the third option and the only hue-preserving one: it
+applies a single identical curve to all three channels, with the interval taken
+over all three together, so no channel is ever rescaled relative to another.
+That matters when the source is *already* colour-balanced (an all-sky mosaic) or
+when the field is crowded enough that Lupton's sigma-derived stretch misfires —
+10 degrees of solid galactic-centre star field gives a sigma of 254, and the
+tuned `67×` multiple turns that into a stretch of 17003 and a black frame.
+
 Color sidecars record the full configuration: which survey fed which
 channel, whether green was synthesized, the composite method and all its
 parameters, and the reference WCS — there are more knobs here than
 grayscale, so reproducibility matters more, not less.
+
+## All-sky
+
+```bash
+skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue" --pixels 4096
+skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue" --projection Car
+skyrender M31 --all-sky --bands "..."          # same panorama, centred on M31's longitude
+```
+
+The Milky Way is not a target you can cut out — we are inside it, and it covers
+the whole sky. `--all-sky` renders the entire sphere instead: 360×180 degrees,
+Aitoff projection, galactic coordinates. TARGET becomes optional and only picks
+which longitude sits in the middle (default: the galactic centre).
+
+Two things make this work, and both are new SkyView parameters the tool never
+used to pass. **Aitoff** because SkyView's default gnomonic `Tan` projection
+diverges before it can even cover a hemisphere; **galactic coordinates** because
+in equatorial coordinates the plane runs diagonally across the frame instead of
+flat across the middle. Both are also available on their own as `--projection`
+and `--coordinates` for any render.
+
+Use a survey that is genuinely all-sky — Mellinger RGB for the visible Milky
+Way, or 2MASS / WISE / IRAS / Planck / ROSAT / `0408MHz`. A tiled optical survey
+like DSS2 will not mosaic the whole sphere.
+
+Two things caught by looking at the output, both written up in
+`TUNING_NOTES.md`:
+
+- **36% of an Aitoff frame is not data.** The projection inscribes the sphere in
+  its bounding box, so the corners fall outside it — exactly `1 - 2/π`. SkyView
+  returns those as **zeros, not NaN**, so nothing upstream can see them and they
+  quietly poison every percentile. `--all-sky` masks them out of the statistics
+  using the WCS itself, and says how much it masked.
+- **Lupton is the wrong composite here**, so `--all-sky` defaults to
+  `--composite shared` instead. Mellinger is a finished, colour-balanced mosaic
+  rather than raw counts, and Lupton's per-channel black points re-balance an
+  image that was already balanced — the first render came out blue. `shared`
+  applies one identical curve to all three channels, which is the only way to
+  leave an existing colour balance alone.
+
+![Galactic centre, optical](docs/images/galactic-centre-optical.png)
+
+*A 20° field on the galactic centre — `skyrender "Sgr A*" --bands "Mellinger
+Red,Mellinger Green,Mellinger Blue" --composite shared --size 600`. The
+Sagittarius star cloud, the Lagoon and Trifid nebulae in red, and the dust lanes
+of the Great Rift.*
 
 ## Hubble (MAST)
 
@@ -180,5 +242,7 @@ complete. Phase 2 (color) is complete: multi-band fetch, reprojection,
 Lupton and manual compositing, automatic SDSS→DSS band selection, and
 2MASS/GALEX false color. Phase 3 (Hubble/MAST) is complete: HST observation
 search, single-program footprint selection, download/align/stack, color and
-single-band rendering, and `random`. See `TUNING_NOTES.md` for what actually
-drove every default in this project — none of them were guessed.
+single-band rendering, and `random`. All-sky panoramas (`--all-sky`,
+`--projection`, `--coordinates`, `--composite shared`) are complete. See
+`TUNING_NOTES.md` for what actually drove every default in this project — none
+of them were guessed.

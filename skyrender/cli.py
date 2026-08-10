@@ -9,6 +9,8 @@ from typing import Optional
 
 import numpy as np
 import typer
+from astropy import units as u
+from astropy.coordinates import SkyCoord
 
 from skyrender import color as color_mod
 from skyrender import fetch as fetch_mod
@@ -23,7 +25,7 @@ sweep_app = typer.Typer(add_completion=False)
 VALID_STRETCHES = {"linear", "sqrt", "log", "asinh", "sinh", "power"}
 VALID_INTERVALS = {"minmax", "zscale", "percentile", "manual"}
 VALID_PALETTES = {"natural", "infrared", "uv"}
-VALID_COMPOSITES = {"lupton", "manual"}
+VALID_COMPOSITES = {"lupton", "manual", "shared"}
 
 # Defaults tuned against real M31/M51/M42 sweeps — see TUNING_NOTES.md.
 # zscale/asinh (the phase-1 defaults) blow out extended galaxies; linear
@@ -56,6 +58,39 @@ SDSS_BANDS = ["SDSSi", "SDSSr", "SDSSg"]  # R, G, B — longest to shortest wave
 DSS_BANDS = ["DSS2 Red", "DSS2 Blue"]  # no DSS green; synthesized below
 INFRARED_BANDS = ["2MASS-K", "2MASS-H", "2MASS-J"]  # R, G, B
 UV_BANDS = ["GALEX Near UV", "GALEX Far UV"]  # longer, shorter; no middle band
+
+# SkyView grid controls, passed through verbatim. Values from astroquery's
+# SkyView docs; SkyView's own defaults are Tan + J2000, which is what None
+# means here.
+VALID_PROJECTIONS = {"Tan", "Car", "Ait", "Sin", "Zea", "Csc", "Arc"}
+VALID_COORDINATES = {"J2000", "B1950", "Galactic", "E2000", "ICRS"}
+
+# --all-sky. The whole sphere is 360x180 deg, which forces both overrides:
+# Tan (SkyView's default gnomonic projection) diverges before it can cover
+# even a hemisphere, and in equatorial coordinates the galactic plane cuts
+# across the frame on a diagonal. Aitoff is equal-area and all-sky; galactic
+# coordinates lay the plane flat along the middle.
+ALL_SKY_FIELD_ARCMIN = (360 * 60.0, 180 * 60.0)
+ALL_SKY_PROJECTION = "Ait"
+ALL_SKY_COORDINATES = "Galactic"
+ALL_SKY_TARGET_LABEL = "allsky"  # filename stem when TARGET is omitted
+ALL_SKY_DEFAULT_NAME = "the galactic centre"
+
+# All-sky composites default to "shared", not the locked "lupton". The all-sky
+# optical surveys are finished, colour-balanced mosaics rather than raw counts,
+# and Lupton's per-channel black points re-balance an image that was already
+# balanced (Mellinger came out blue). See composite_shared and TUNING_NOTES.md.
+ALL_SKY_COMPOSITE = "shared"
+
+# Shared-composite interval, as percentiles over all three channels at once.
+# Tuned on the Mellinger all-sky mosaic: its diffuse floor (airglow, zodiacal
+# residual, unresolved stars) sits around p25, and clipping there darkens the
+# sky without touching the plane. The top is the true maximum — Mellinger is
+# already scaled to 0-255, so clipping highlights at p99 blew the whole plane
+# to white. Linear for the same reason: the data is pre-stretched, and asinh
+# or sqrt on top of that washed it out.
+SHARED_PCT_LO = 25.0
+SHARED_PCT_HI = 100.0
 
 # MAST/HST (phase 3). Channels come back already aligned on the R grid, so the
 # Lupton stretch multiple is derived per-render (scale-invariant) just like the
@@ -154,17 +189,63 @@ def main(
         help="detector (native orientation, fills the frame) | sky (north-up). "
         "Affects --mast only; survey cutouts are already north-up and filled.",
     ),
+    projection: Optional[str] = typer.Option(
+        None,
+        help="SkyView map projection: Tan (default, small fields), Ait, Car, "
+        "Sin, Zea, Csc, Arc.",
+    ),
+    coordinates: Optional[str] = typer.Option(
+        None,
+        help="Coordinate frame for the fetch grid: J2000 (default), B1950, "
+        "Galactic, E2000, ICRS.",
+    ),
+    all_sky: bool = typer.Option(
+        False,
+        "--all-sky",
+        help="Whole-sky panorama: 360x180 degrees, Aitoff projection, galactic "
+        "coordinates. TARGET is optional and only sets which longitude sits in "
+        "the middle (default: the galactic centre). Needs a survey that is "
+        "genuinely all-sky — e.g. --bands 'Mellinger Red,Mellinger Green,"
+        "Mellinger Blue' for the visible Milky Way; a tiled survey like DSS2 "
+        "will not mosaic the whole sphere.",
+    ),
 ) -> None:
     if list_surveys:
         fetch_mod.print_surveys()
         raise typer.Exit(0)
 
-    if target is None:
+    if mast_filter is not None or mast_instrument is not None:
+        mast = True
+
+    if projection is not None and projection not in VALID_PROJECTIONS:
+        typer.echo(
+            f"Error: --projection must be one of {sorted(VALID_PROJECTIONS)}", err=True
+        )
+        raise typer.Exit(1)
+    if coordinates is not None and coordinates not in VALID_COORDINATES:
+        typer.echo(
+            f"Error: --coordinates must be one of {sorted(VALID_COORDINATES)}", err=True
+        )
+        raise typer.Exit(1)
+    if all_sky and mast:
+        typer.echo(
+            "Error: --all-sky sets up a whole-sky survey grid; --mast fetches "
+            "individual HST pointings (~3 arcmin). They can't combine.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    # TARGET only picks the centre longitude for --all-sky, so it's optional there.
+    if target is None and not all_sky:
         typer.echo("Error: TARGET is required (or use --list-surveys).", err=True)
         raise typer.Exit(1)
 
-    if mast_filter is not None or mast_instrument is not None:
-        mast = True
+    field_arcmin = None
+    if all_sky:
+        field_arcmin = ALL_SKY_FIELD_ARCMIN
+        # Explicit flags still win — Car all-sky is a legitimate thing to want.
+        projection = projection or ALL_SKY_PROJECTION
+        coordinates = coordinates or ALL_SKY_COORDINATES
 
     if frame not in VALID_FRAMES:
         typer.echo(f"Error: --frame must be one of {sorted(VALID_FRAMES)}", err=True)
@@ -207,28 +288,33 @@ def main(
 
     if color:
         try:
-            coord, resolved_name = resolve(target)
+            coord, fetch_coord, resolved_name = _resolve_for_grid(
+                target, all_sky=all_sky, coordinates=coordinates
+            )
         except ResolutionError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(1)
 
-        typer.echo(
-            f"Resolved '{target}' -> {resolved_name} "
-            f"(RA={coord.ra.deg:.4f}, Dec={coord.dec.deg:.4f})"
-        )
+        typer.echo(_position_line(target, resolved_name, coord))
 
         _render_color(
-            target=target,
+            target=target or ALL_SKY_TARGET_LABEL,
             resolved_name=resolved_name,
             coord=coord,
+            fetch_coord=fetch_coord,
             size=size,
             pixels=pixels,
             bands=bands,
             palette=palette,
-            composite=composite or DEFAULT_COMPOSITE,
+            composite=composite
+            or (ALL_SKY_COMPOSITE if all_sky else DEFAULT_COMPOSITE),
             stretch=stretch,
             interval=interval,
             percentile=percentile,
+            projection=projection,
+            coordinates=coordinates,
+            field_arcmin=field_arcmin,
+            all_sky=all_sky,
             out=out,
         )
         raise typer.Exit(0)
@@ -250,18 +336,25 @@ def main(
         raise typer.Exit(1)
 
     try:
-        coord, resolved_name = resolve(target)
+        coord, fetch_coord, resolved_name = _resolve_for_grid(
+            target, all_sky=all_sky, coordinates=coordinates
+        )
     except ResolutionError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)
 
-    typer.echo(
-        f"Resolved '{target}' -> {resolved_name} "
-        f"(RA={coord.ra.deg:.4f}, Dec={coord.dec.deg:.4f})"
-    )
+    typer.echo(_position_line(target, resolved_name, coord))
 
     try:
-        data, header = fetch_mod.fetch(coord, survey, size, pixels)
+        data, header = fetch_mod.fetch(
+            fetch_coord,
+            survey,
+            size,
+            pixels,
+            projection=projection,
+            coordinates=coordinates,
+            field_arcmin=field_arcmin,
+        )
     except fetch_mod.FetchError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)
@@ -289,7 +382,7 @@ def main(
 
     when = datetime.now(timezone.utc)
     png_path, json_path = gallery.build_paths(
-        out, target, survey, stretch, interval, when
+        out, target or ALL_SKY_TARGET_LABEL, survey, stretch, interval, when
     )
     png_path.write_bytes(png_bytes)
 
@@ -301,6 +394,7 @@ def main(
         "survey": survey,
         "size_arcmin": size,
         "pixels": pixels,
+        **_grid_metadata(coord, projection, coordinates, field_arcmin, all_sky),
         "stretch": stretch,
         "interval": interval,
         "percentile": percentile if interval == "percentile" else None,
@@ -318,29 +412,110 @@ def main(
     typer.echo(f"Saved {json_path}")
 
 
-def _fetch_color_bands(coord, size, pixels, palette, bands_override):
+def _galactic_position(coord: SkyCoord) -> SkyCoord:
+    """Carry galactic (l, b) through astroquery's FK5-only position encoder.
+
+    astroquery stringifies whatever SkyCoord it is handed as FK5
+    (``skyview.core.parse_coordinates`` -> ``coord.fk5.to_string()``), but
+    SkyView reads the Position it receives in whatever frame the
+    ``coordinates`` parameter names. With coordinates="Galactic" those two
+    disagree: the numbers would be sent as (RA, Dec) and read as (l, b). So
+    hand over a placeholder whose FK5 numbers *are* the (l, b) we want.
+
+    Its own RA/Dec are meaningless — this is a wire format, never the render's
+    recorded position. Verified against a live fetch: the returned header comes
+    back CTYPE1=GLON-AIT with CRVAL1/2 equal to the requested l/b.
+    """
+    gal = coord.galactic
+    return SkyCoord(gal.l.deg * u.deg, gal.b.deg * u.deg)
+
+
+def _resolve_for_grid(target, *, all_sky, coordinates):
+    """Resolve TARGET and decide what position actually goes on the wire.
+
+    Returns (coord, fetch_coord, resolved_name). ``coord`` is the true sky
+    position, used for provenance and display; ``fetch_coord`` is the same
+    object unless a galactic grid was asked for (see _galactic_position).
+
+    Raises:
+        ResolutionError: propagated from resolve() for an unknown name.
+    """
+    if target is None:
+        # --all-sky with no target: put the galactic centre in the middle.
+        coord = SkyCoord(0 * u.deg, 0 * u.deg, frame="galactic").icrs
+        resolved_name = ALL_SKY_DEFAULT_NAME
+    else:
+        coord, resolved_name = resolve(target)
+
+    fetch_coord = coord
+    if coordinates is not None and coordinates.lower() == "galactic":
+        fetch_coord = _galactic_position(coord)
+    return coord, fetch_coord, resolved_name
+
+
+def _position_line(target, resolved_name, coord) -> str:
+    """The one-line 'where am I pointing' echo, including galactic l/b."""
+    gal = coord.galactic
+    where = (
+        f"RA={coord.ra.deg:.4f}, Dec={coord.dec.deg:.4f}, "
+        f"l={gal.l.deg:.4f}, b={gal.b.deg:.4f}"
+    )
+    if target is None:
+        return f"Centred on {resolved_name} ({where})"
+    return f"Resolved '{target}' -> {resolved_name} ({where})"
+
+
+def _grid_metadata(coord, projection, coordinates, field_arcmin, all_sky) -> dict:
+    """Sidecar fields describing the fetch grid.
+
+    None for projection/coordinates means SkyView's defaults (Tan/J2000) — kept
+    explicit in the sidecar so an old render and a new one are comparable.
+    Galactic l/b is recorded alongside RA/Dec because for an all-sky frame the
+    galactic pair is the one that says where the image is centred.
+    """
+    gal = coord.galactic
+    return {
+        "projection": projection,
+        "coordinates": coordinates,
+        "field_arcmin": list(field_arcmin) if field_arcmin else None,
+        "all_sky": all_sky,
+        "galactic_l_deg": gal.l.deg,
+        "galactic_b_deg": gal.b.deg,
+    }
+
+
+def _fetch_color_bands(
+    coord, size, pixels, palette, bands_override, *, grid_kwargs=None
+):
     """Resolve a band plan and fetch it.
 
     Returns (channels, meta) where channels is a list of exactly three
     (data, header, survey_label) tuples in R, G, B order, and meta
     records which palette actually got used, whether it's false color,
     and whether green was synthesized.
+
+    grid_kwargs carries the projection/coordinates/field_arcmin overrides to
+    every fetch here, including the DSS fallback — a fallback that silently
+    dropped back to a Tan grid would produce a differently-shaped image than
+    the one that was asked for.
     """
+    grid = grid_kwargs or {}
+
     if bands_override:
         surveys = [s.strip() for s in bands_override.split(",")]
         if len(surveys) != 3:
             raise ValueError("--bands must list exactly 3 surveys in R,G,B order.")
-        fetched = fetch_mod.fetch_multi(coord, surveys, size, pixels)
+        fetched = fetch_mod.fetch_multi(coord, surveys, size, pixels, **grid)
         channels = [(d, h, s) for (d, h), s in zip(fetched, surveys)]
         return channels, {"palette": "custom", "false_color": True, "green_synthetic": False}
 
     if palette == "infrared":
-        fetched = fetch_mod.fetch_multi(coord, INFRARED_BANDS, size, pixels)
+        fetched = fetch_mod.fetch_multi(coord, INFRARED_BANDS, size, pixels, **grid)
         channels = [(d, h, s) for (d, h), s in zip(fetched, INFRARED_BANDS)]
         return channels, {"palette": "infrared", "false_color": True, "green_synthetic": False}
 
     if palette == "uv":
-        fetched = fetch_mod.fetch_multi(coord, UV_BANDS, size, pixels)
+        fetched = fetch_mod.fetch_multi(coord, UV_BANDS, size, pixels, **grid)
         (r_data, r_header), (b_data, b_header) = fetched
         g_data = color_mod.synthesize_green(b_data, r_data, DSS_GREEN_BLUE_WEIGHT)
         channels = [
@@ -352,7 +527,7 @@ def _fetch_color_bands(coord, size, pixels, palette, bands_override):
 
     # "natural" (default): try SDSS true color, fall back to DSS + synthetic green.
     try:
-        fetched = fetch_mod.fetch_multi(coord, SDSS_BANDS, size, pixels)
+        fetched = fetch_mod.fetch_multi(coord, SDSS_BANDS, size, pixels, **grid)
         channels = [(d, h, s) for (d, h), s in zip(fetched, SDSS_BANDS)]
         return channels, {
             "palette": "natural-sdss",
@@ -361,7 +536,7 @@ def _fetch_color_bands(coord, size, pixels, palette, bands_override):
         }
     except fetch_mod.FetchError:
         typer.echo("No SDSS coverage here — falling back to DSS2 Red/Blue.")
-        fetched = fetch_mod.fetch_multi(coord, DSS_BANDS, size, pixels)
+        fetched = fetch_mod.fetch_multi(coord, DSS_BANDS, size, pixels, **grid)
         (r_data, r_header), (b_data, b_header) = fetched
         g_data = color_mod.synthesize_green(b_data, r_data, DSS_GREEN_BLUE_WEIGHT)
         channels = [
@@ -378,10 +553,23 @@ def _fetch_color_bands(coord, size, pixels, palette, bands_override):
 
 def _render_color(
     target, resolved_name, coord, size, pixels, bands, palette, composite,
-    stretch, interval, percentile, out,
+    stretch, interval, percentile, out, fetch_coord=None,
+    projection=None, coordinates=None, field_arcmin=None, all_sky=False,
 ) -> None:
+    grid_kwargs = {
+        "projection": projection,
+        "coordinates": coordinates,
+        "field_arcmin": field_arcmin,
+    }
     try:
-        channels, meta = _fetch_color_bands(coord, size, pixels, palette, bands)
+        channels, meta = _fetch_color_bands(
+            fetch_coord if fetch_coord is not None else coord,
+            size,
+            pixels,
+            palette,
+            bands,
+            grid_kwargs=grid_kwargs,
+        )
     except (fetch_mod.FetchError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)
@@ -400,7 +588,30 @@ def _render_color(
 
     r, g, b = aligned
 
-    if composite == "lupton":
+    # An all-sky projection leaves the frame corners outside the projection;
+    # they arrive as zeros and would otherwise skew every statistic below.
+    valid = color_mod.projection_valid_mask(channels[0][1])
+    if valid is not None:
+        typer.echo(
+            f"Out-of-projection corners masked: {100 * (1 - valid.mean()):.1f}% "
+            "of the frame excluded from the interval."
+        )
+
+    if composite == "shared":
+        rgb_u8 = color_mod.composite_shared(
+            r, g, b,
+            stretch=stretch,
+            percentile_lo=SHARED_PCT_LO,
+            percentile_hi=SHARED_PCT_HI,
+            valid=valid,
+        )
+        composite_params = {
+            "stretch": stretch,
+            "percentile_lo": SHARED_PCT_LO,
+            "percentile_hi": SHARED_PCT_HI,
+            "masked_fraction": None if valid is None else float(1 - valid.mean()),
+        }
+    elif composite == "lupton":
         black_points = [color_mod.estimate_black_point(c) for c in (r, g, b)]
         lupton_stretch = color_mod.estimate_stretch(r, LUPTON_STRETCH_SIGMA_MULTIPLE)
         rgb_u8 = color_mod.composite_lupton(
@@ -442,6 +653,7 @@ def _render_color(
         "dec_deg": coord.dec.deg,
         "size_arcmin": size,
         "pixels": pixels,
+        **_grid_metadata(coord, projection, coordinates, field_arcmin, all_sky),
         "palette": meta["palette"],
         "false_color": meta["false_color"],
         "green_synthetic": meta["green_synthetic"],

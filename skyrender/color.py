@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from astropy.stats import sigma_clipped_stats
 from astropy.visualization import make_lupton_rgb
@@ -9,6 +11,36 @@ from astropy.wcs import WCS
 from reproject import reproject_interp
 
 from skyrender import render
+
+
+def projection_valid_mask(header: dict) -> np.ndarray | None:
+    """True where the pixel grid actually lands on the sky, else None.
+
+    An all-sky projection inscribes the sphere inside its bounding box, so the
+    frame corners fall outside the projection altogether — for Aitoff that is
+    1 - 2/pi, about 36% of the frame. SkyView fills those pixels with 0, which
+    is indistinguishable by value from genuinely dark sky but is not data. Left
+    in, they drag the sigma-clipped background down and pull every percentile
+    with it: on the Mellinger all-sky mosaic they moved the R-channel median
+    from 48.6 to 30.6 and inflated its sigma from 25.3 to 32.9.
+
+    This is the same class of bug as the MAST drizzle NaN border (see
+    TUNING_NOTES.md), and dangerous in a new way, because these pixels arrive
+    as plausible-looking zeros rather than as NaN.
+
+    Returns None when every pixel is valid — the normal Tan cutout case — so
+    callers can skip masking entirely rather than carry an all-True array.
+    """
+    wcs = WCS(header)
+    ny, nx = int(header["NAXIS2"]), int(header["NAXIS1"])
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    with warnings.catch_warnings():
+        # wcslib flags out-of-projection pixels rather than raising; astropy
+        # surfaces that as NaN plus a warning we expect and are testing for.
+        warnings.simplefilter("ignore")
+        lon, lat = wcs.all_pix2world(xx.ravel(), yy.ravel(), 0)
+    valid = (np.isfinite(lon) & np.isfinite(lat)).reshape(ny, nx)
+    return None if valid.all() else valid
 
 
 def align_bands(bands: list[tuple[np.ndarray, dict]]) -> list[np.ndarray]:
@@ -109,6 +141,60 @@ def composite_lupton(
     produces a color cast and noisy speckle in faint regions.
     """
     return make_lupton_rgb(r, g, b, stretch=stretch, Q=q, minimum=minimum)
+
+
+def composite_shared(
+    r: np.ndarray,
+    g: np.ndarray,
+    b: np.ndarray,
+    stretch: str,
+    percentile_lo: float,
+    percentile_hi: float,
+    valid: np.ndarray | None = None,
+) -> np.ndarray:
+    """One identical curve across all three channels. Returns uint8 HxWx3.
+
+    The hue-preserving composite, and the right one for a source that arrives
+    already colour-balanced. ``composite_manual`` normalises each channel
+    against its own interval, which rescales the channels relative to each
+    other and so shifts hue — that is exactly why it inverted M42's dominant
+    colour (TUNING_NOTES.md). ``composite_lupton`` additionally subtracts a
+    per-channel black point. Both are the right thing for raw survey counts,
+    where the channels have no shared calibration; both are the wrong thing for
+    a finished mosaic like Mellinger, which is a published RGB image whose
+    balance is already correct. Applying one curve leaves that balance alone.
+
+    The interval is taken over all three channels together, again so that no
+    channel is scaled differently from the others.
+
+    valid: optional boolean mask. Percentiles are computed over those pixels
+    only and everything outside is written black — see projection_valid_mask.
+    """
+    channels = [r, g, b]
+    if valid is None:
+        sample = np.stack(channels)
+    else:
+        sample = np.stack([c[valid] for c in channels])
+
+    finite = sample[np.isfinite(sample)]
+    if finite.size == 0:
+        raise ValueError("No finite pixels to compute a shared interval from.")
+
+    vmin = float(np.percentile(finite, percentile_lo))
+    vmax = float(np.percentile(finite, percentile_hi))
+    if vmax <= vmin:
+        raise ValueError(
+            f"Shared interval is empty: p{percentile_lo}={vmin} >= p{percentile_hi}={vmax}."
+        )
+
+    scaled = [
+        render.normalize(c, stretch=stretch, interval="manual", vmin=vmin, vmax=vmax)
+        for c in channels
+    ]
+    rgb = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
+    if valid is not None:
+        rgb[~valid] = 0
+    return rgb
 
 
 def composite_manual(

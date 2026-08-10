@@ -14,6 +14,40 @@ class FetchError(Exception):
     """Raised when imagery cannot be fetched or is unusable."""
 
 
+def _geometry_kwargs(
+    size_arcmin: float,
+    pixels: int,
+    field_arcmin: tuple[float, float] | None,
+) -> dict:
+    """Build SkyView's geometry arguments. Two mutually exclusive modes.
+
+    Square (default, ``field_arcmin=None``): ``size_arcmin`` is passed as a
+    *radius*, which astroquery doubles into SkyView's size — so the field is
+    ``2 * size_arcmin`` across. That has been the behaviour since phase 1 and
+    every tuned default and gallery render assumes it; don't "fix" it here.
+
+    Explicit field: ``field_arcmin`` is the (width, height) of the *full*
+    field, for frames that can't be square — an all-sky panorama is 360x180.
+    A deliberately different name because the units differ from ``size_arcmin``
+    in the factor-of-two sense above. The pixel count is scaled to match the
+    aspect ratio so pixels stay square.
+    """
+    if field_arcmin is None:
+        return {"radius": size_arcmin * u.arcmin, "pixels": str(pixels)}
+
+    width_arcmin, height_arcmin = field_arcmin
+    if width_arcmin <= 0 or height_arcmin <= 0:
+        raise FetchError(
+            f"Field dimensions must be positive, got {field_arcmin} arcmin."
+        )
+    pixels_y = max(1, round(pixels * height_arcmin / width_arcmin))
+    return {
+        "width": width_arcmin * u.arcmin,
+        "height": height_arcmin * u.arcmin,
+        "pixels": f"{pixels},{pixels_y}",
+    }
+
+
 def print_surveys() -> None:
     """Print the available SkyView surveys, grouped by category.
 
@@ -29,8 +63,16 @@ def fetch(
     size_arcmin: float,
     pixels: int,
     timeout: float = 120.0,
+    *,
+    projection: str | None = None,
+    coordinates: str | None = None,
+    field_arcmin: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, Header]:
     """Fetch a FITS image from SkyView and return (data, header).
+
+    projection/coordinates are passed straight through to SkyView (None =
+    its defaults, Tan and J2000). See ``_geometry_kwargs`` for how
+    size_arcmin and field_arcmin differ.
 
     Raises:
         FetchError: on empty results, network failure, or unusable data.
@@ -40,8 +82,9 @@ def fetch(
         images = SkyView.get_images(
             position=coord,
             survey=[survey],
-            radius=size_arcmin * u.arcmin,
-            pixels=pixels,
+            projection=projection,
+            coordinates=coordinates,
+            **_geometry_kwargs(size_arcmin, pixels, field_arcmin),
         )
     except Exception as exc:
         raise FetchError(
@@ -77,8 +120,15 @@ def fetch_multi(
     size_arcmin: float,
     pixels: int,
     timeout: float = 120.0,
+    *,
+    projection: str | None = None,
+    coordinates: str | None = None,
+    field_arcmin: tuple[float, float] | None = None,
 ) -> list[tuple[np.ndarray, Header]]:
     """Fetch multiple bands in one SkyView call, returned in survey order.
+
+    All bands share one request, so they come back on an identical grid —
+    including the projection/coordinates overrides.
 
     Raises:
         FetchError: if SkyView errors, or any requested band comes back
@@ -91,8 +141,9 @@ def fetch_multi(
         images = SkyView.get_images(
             position=coord,
             survey=surveys,
-            radius=size_arcmin * u.arcmin,
-            pixels=pixels,
+            projection=projection,
+            coordinates=coordinates,
+            **_geometry_kwargs(size_arcmin, pixels, field_arcmin),
         )
     except Exception as exc:
         raise FetchError(

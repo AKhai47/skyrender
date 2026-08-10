@@ -368,3 +368,128 @@ def test_random_app_help_is_available():
 def test_messier_catalog_is_complete():
     assert len(cli.MESSIER) == 110
     assert cli.MESSIER[0] == "M1" and cli.MESSIER[-1] == "M110"
+
+
+# --------------------------------------------------------------------------
+# grid overrides: --projection / --coordinates / --all-sky
+# --------------------------------------------------------------------------
+
+def test_grid_defaults_to_skyviews_own(no_network, tmp_path):
+    """No override means None, recorded as None — not silently filled in."""
+    _run(["M51"], tmp_path)
+    meta = _sidecar(tmp_path)
+    assert meta["projection"] is None
+    assert meta["coordinates"] is None
+    assert meta["field_arcmin"] is None
+    assert meta["all_sky"] is False
+
+
+def test_projection_and_coordinates_reach_the_sidecar(no_network, tmp_path):
+    _run(["M51", "--projection", "Car", "--coordinates", "Galactic"], tmp_path)
+    meta = _sidecar(tmp_path)
+    assert meta["projection"] == "Car"
+    assert meta["coordinates"] == "Galactic"
+
+
+def test_unknown_projection_is_rejected(no_network, tmp_path):
+    result = _run(["M51", "--projection", "Banana"], tmp_path)
+    assert result.exit_code == 1
+    assert "--projection must be one of" in result.output
+
+
+def test_unknown_coordinate_frame_is_rejected(no_network, tmp_path):
+    result = _run(["M51", "--coordinates", "Eucalyptus"], tmp_path)
+    assert result.exit_code == 1
+    assert "--coordinates must be one of" in result.output
+
+
+def test_all_sky_sets_the_whole_sphere_geometry(no_network, spy_color, tmp_path):
+    _run(["--all-sky", "--bands", "a,b,c"], tmp_path)
+    assert spy_color["field_arcmin"] == cli.ALL_SKY_FIELD_ARCMIN
+    assert spy_color["projection"] == cli.ALL_SKY_PROJECTION
+    assert spy_color["coordinates"] == cli.ALL_SKY_COORDINATES
+    assert spy_color["all_sky"] is True
+
+
+def test_all_sky_defaults_to_the_shared_composite(no_network, spy_color, tmp_path):
+    """Lupton is wrong for a finished all-sky mosaic — see TUNING_NOTES."""
+    _run(["--all-sky", "--bands", "a,b,c"], tmp_path)
+    assert spy_color["composite"] == cli.ALL_SKY_COMPOSITE == "shared"
+
+
+def test_all_sky_still_honours_an_explicit_composite(no_network, spy_color, tmp_path):
+    _run(["--all-sky", "--bands", "a,b,c", "--composite", "lupton"], tmp_path)
+    assert spy_color["composite"] == "lupton"
+
+
+def test_all_sky_still_honours_an_explicit_projection(no_network, spy_color, tmp_path):
+    _run(["--all-sky", "--bands", "a,b,c", "--projection", "Car"], tmp_path)
+    assert spy_color["projection"] == "Car"
+
+
+def test_all_sky_makes_target_optional(no_network, spy_color, tmp_path):
+    result = _run(["--all-sky", "--bands", "a,b,c"], tmp_path)
+    assert result.exit_code == 0, result.output
+    assert spy_color["target"] == cli.ALL_SKY_TARGET_LABEL
+
+
+def test_target_is_still_required_without_all_sky(tmp_path):
+    result = _run([], tmp_path)
+    assert result.exit_code == 1
+    assert "TARGET is required" in result.output
+
+
+def test_all_sky_and_mast_cannot_combine(tmp_path):
+    result = _run(["--all-sky", "--mast"], tmp_path)
+    assert result.exit_code == 1
+    assert "can't combine" in result.output
+
+
+def test_all_sky_without_target_centres_on_the_galactic_centre(
+    no_network, spy_color, tmp_path
+):
+    _run(["--all-sky", "--bands", "a,b,c"], tmp_path)
+    coord = spy_color["coord"]
+    assert coord.galactic.l.deg == pytest.approx(0.0, abs=1e-6) or \
+        coord.galactic.l.deg == pytest.approx(360.0, abs=1e-6)
+    assert coord.galactic.b.deg == pytest.approx(0.0, abs=1e-6)
+
+
+# --------------------------------------------------------------------------
+# the galactic position placeholder
+# --------------------------------------------------------------------------
+
+def test_galactic_fetch_coord_carries_l_and_b_as_ra_and_dec():
+    """astroquery stringifies any position as FK5 while SkyView reads it in the
+    frame named by `coordinates`, so galactic requests must send l/b in the
+    RA/Dec slots. Pins that deliberate mismatch."""
+    target = SkyCoord(202.4696 * u.deg, 47.1953 * u.deg)
+    placeholder = cli._galactic_position(target)
+    assert placeholder.ra.deg == pytest.approx(target.galactic.l.deg)
+    assert placeholder.dec.deg == pytest.approx(target.galactic.b.deg)
+
+
+def test_galactic_placeholder_is_only_used_for_galactic_grids(no_network):
+    coord, fetch_coord, _ = cli._resolve_for_grid(
+        "M51", all_sky=False, coordinates=None
+    )
+    assert fetch_coord is coord, "an equatorial grid must send the real position"
+
+    coord, fetch_coord, _ = cli._resolve_for_grid(
+        "M51", all_sky=True, coordinates="Galactic"
+    )
+    assert fetch_coord is not coord
+    assert fetch_coord.ra.deg == pytest.approx(coord.galactic.l.deg)
+
+
+def test_galactic_grid_sends_the_placeholder_to_fetch(no_network, tmp_path):
+    """End to end: the wire position for a galactic grid is l/b, but the
+    sidecar still records the true RA/Dec."""
+    _run(["M51", "--coordinates", "Galactic"], tmp_path)
+    meta = _sidecar(tmp_path)
+    sent = no_network["fetch"]
+
+    assert sent["ra"] == pytest.approx(meta["galactic_l_deg"])
+    assert sent["dec"] == pytest.approx(meta["galactic_b_deg"])
+    assert meta["ra_deg"] == pytest.approx(202.4696)
+    assert meta["dec_deg"] == pytest.approx(47.1953)

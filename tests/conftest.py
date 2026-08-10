@@ -92,6 +92,41 @@ def wcs_header(shape=(64, 64), crval1=202.5, crval2=47.2, cdelt=-0.001) -> Heade
     return h
 
 
+def aitoff_header(shape=(64, 128)) -> Header:
+    """An all-sky Aitoff header in galactic coordinates, as SkyView returns it.
+
+    2:1 frame centred on l=0, CDELT set so the width spans 360 degrees — the
+    exact geometry ``--all-sky`` requests. Roughly 36% of this frame falls
+    outside the projection and has no valid world coordinate at all.
+    """
+    h = Header()
+    h["NAXIS"] = 2
+    h["NAXIS1"], h["NAXIS2"] = shape[1], shape[0]
+    h["CTYPE1"], h["CTYPE2"] = "GLON-AIT", "GLAT-AIT"
+    h["CRPIX1"], h["CRPIX2"] = shape[1] / 2 + 0.5, shape[0] / 2 + 0.5
+    h["CRVAL1"], h["CRVAL2"] = 0.0, 0.0
+    h["CDELT1"], h["CDELT2"] = -360.0 / shape[1], 360.0 / shape[1]
+    h["CUNIT1"], h["CUNIT2"] = "deg", "deg"
+    return h
+
+
+def all_sky_band(shape=(64, 128), valid=None, background=50.0, seed=0) -> np.ndarray:
+    """A synthetic all-sky frame with a bright plane and ZERO corners.
+
+    The corners are 0 rather than NaN, which is the whole point: that is how
+    SkyView returns out-of-projection pixels, so ``clean_data`` cannot spot
+    them and every percentile silently includes them.
+    """
+    rng = np.random.default_rng(seed)
+    data = rng.normal(background, 8, shape).clip(0)
+    yy = np.mgrid[0:shape[0], 0:shape[1]][0]
+    mid = shape[0] / 2
+    data += 150.0 * np.exp(-((yy - mid) ** 2) / (2 * (shape[0] / 12) ** 2))
+    if valid is not None:
+        data[~valid] = 0.0
+    return data
+
+
 def obs_table(rows: list[dict]) -> Table:
     """Build a MAST-shaped observations table from plain dicts.
 

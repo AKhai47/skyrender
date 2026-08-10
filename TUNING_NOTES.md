@@ -434,3 +434,108 @@ visible in published SHO images too.
 - Errors: unresolvable target and no-coverage coordinate both fail cleanly;
   explicit `--mast` does NOT fall back. `random --mast` (picked M48) fell back
   to survey when the footprint had no drizzled product.
+
+## All-sky panoramas (Phase 3.5)
+
+Added `--all-sky` to render the whole sphere — the Milky Way as a band across
+the sky rather than a cutout of one object. Four findings, all forced by
+looking at the output.
+
+### The whole sphere needs two SkyView parameters we never passed
+
+`fetch` only ever sent `position`, `survey`, `radius`, `pixels`. Two more are
+mandatory for an all-sky frame:
+
+- **`projection='Ait'`.** SkyView defaults to `Tan` (gnomonic), which diverges
+  before it can even cover a hemisphere — there is no all-sky Tan image.
+  Aitoff is equal-area and closes.
+- **`coordinates='Galactic'`.** In equatorial coordinates the galactic plane
+  runs diagonally across the frame. In galactic coordinates it lies flat along
+  the middle, which is what makes the picture read as the Milky Way.
+
+Also needed non-square geometry: the sphere is 360x180, and astroquery's
+`radius` argument can only request a square. `_geometry_kwargs` grows a second
+mode using `width`/`height`, scaling the pixel count to keep pixels square.
+`size_arcmin` keeps its old meaning (a *radius*, doubled by astroquery) —
+`field_arcmin` is a deliberately different name because it is a *full* extent.
+
+### astroquery sends the position in the wrong frame, on purpose
+
+`skyview.core.parse_coordinates` does `coord.fk5.to_string()` — it converts any
+SkyCoord to FK5 and stringifies it. But SkyView reads the Position it receives
+in whatever frame `coordinates` names. With `coordinates='Galactic'` the two
+disagree: astroquery sends RA/Dec, SkyView reads it as l/b.
+
+There is no way to fix this from outside astroquery, so `_galactic_position`
+leans into it and hands over a placeholder SkyCoord whose FK5 numbers *are* the
+(l, b) wanted. Verified against a live fetch: the returned header is
+`CTYPE1=GLON-AIT` with `CRVAL1/2` equal to the requested l/b. The placeholder's
+own RA/Dec are meaningless and are never recorded as the render's position —
+the sidecar carries the true coordinates plus explicit `galactic_l_deg`/
+`galactic_b_deg`.
+
+### 36% of an Aitoff frame is not data, and it arrives as zeros
+
+An all-sky projection inscribes the sphere in its bounding box, so the frame
+corners fall outside the projection entirely — exactly `1 - 2/pi` of the frame,
+36.34%. SkyView fills them with **0**, not NaN, so `clean_data` cannot see them
+and every statistic silently includes them.
+
+Measured on the Mellinger mosaic, unmasked vs. masked:
+
+| Channel | median (frame) | median (valid) | sigma (frame) | sigma (valid) |
+|---|---|---|---|---|
+| R | 30.59 | 48.60 | 32.93 | 25.31 |
+| G | 33.00 | 55.06 | 37.29 | 29.97 |
+| B | 30.98 | 60.04 | 41.85 | 36.76 |
+
+So the fake zeros drag the black point down *and* inflate the noise estimate.
+This is the same class of bug as the MAST drizzle NaN border above, and worse,
+because a NaN announces itself and a zero does not. `projection_valid_mask`
+recovers the real footprint from the WCS: wcslib returns NaN world coordinates
+for pixels outside the projection, so the mask is exact rather than a threshold
+guess. Checked against the data: **0 pixels disagree** in either direction.
+It returns `None` for an ordinary Tan cutout so nothing else pays for it.
+
+### Lupton is the wrong composite for a finished mosaic
+
+First all-sky render came out nearly black, then blue. Cause: the locked survey
+defaults assume raw counts. Two separate mismatches:
+
+1. `estimate_stretch` derives Lupton's `stretch` from the sigma-clipped std,
+   on the assumption that sigma measures *background noise*. On an all-sky
+   frame sigma measures *structure* — the sky is wall-to-wall signal. 67x a
+   sigma of 33 gives stretch ≈ 2200 on data whose full range is 0-255, which
+   compresses everything to black.
+2. Mellinger is a published, colour-balanced 8-bit RGB mosaic, not raw counts.
+   Lupton's per-channel black points re-balance an image that was already
+   balanced; B has the widest spread, so it saturated first and the sky went
+   blue.
+
+Hence a third composite, `shared`: **one identical curve across all three
+channels**, interval taken over all three together. `manual` normalises each
+channel against its own interval (shifts hue — the M42 inversion above);
+`lupton` subtracts per-channel black points (also shifts hue). Only a shared
+curve leaves an existing colour balance alone. `--all-sky` defaults to it.
+
+Interval, tuned by contact sheet on Mellinger:
+
+- **`p25` low.** The diffuse floor (airglow, zodiacal residual, unresolved
+  stars) sits around p25 of valid pixels; clipping there darkens the sky
+  without touching the plane. p0 left the frame hazy and grey.
+- **`p100` (true max) high.** The data is already scaled to 0-255, so clipping
+  highlights at the usual p99 (= 149) blew the entire plane to white.
+- **`linear`.** asinh, sqrt and log all washed out — they are lifting shadows
+  in data that was already stretched once by whoever built the mosaic.
+
+The same reasoning applies to the crowded galactic centre in 2MASS: 10 degrees
+of solid star field gives sigma = 254, so `67x` produced stretch = 17003 and a
+black frame. Same fix, `--composite shared`.
+
+### Verified renders
+
+- **All-sky Mellinger RGB** (`--all-sky`, 4096x2048): bulge centred, Great Rift
+  dust lanes, both Magellanic Clouds, Eta Carinae and Orion in pink, M31 as a
+  smudge. The intended picture.
+- **Sgr A\* Mellinger RGB** (20 deg, `--composite shared`): Sagittarius star
+  cloud, Lagoon and Trifid in red, dust lanes. Good.

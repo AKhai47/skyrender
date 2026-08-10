@@ -12,6 +12,8 @@ import pytest
 
 from skyrender import color as color_mod
 from tests.conftest import (
+    aitoff_header,
+    all_sky_band,
     flat_band,
     offset_band,
     synthetic_band,
@@ -254,3 +256,115 @@ def test_manual_propagates_normalize_validation_errors():
     r = g = b = flat_band()
     with pytest.raises(ValueError, match="Unknown stretch"):
         color_mod.composite_manual(r, g, b, "nope", "percentile", 99.0)
+
+
+# --------------------------------------------------------------------------
+# projection_valid_mask — the out-of-projection corners of an all-sky frame
+# --------------------------------------------------------------------------
+
+def test_valid_mask_is_none_for_an_ordinary_tan_cutout():
+    """A gnomonic cutout fills its frame, so callers should skip masking."""
+    assert color_mod.projection_valid_mask(wcs_header()) is None
+
+
+def test_valid_mask_flags_the_aitoff_corners_and_keeps_the_centre():
+    mask = color_mod.projection_valid_mask(aitoff_header())
+    assert mask is not None
+    ny, nx = mask.shape
+    assert mask[ny // 2, nx // 2], "frame centre must be on the sky"
+    for corner in [(0, 0), (0, -1), (-1, 0), (-1, -1)]:
+        assert not mask[corner], f"corner {corner} should be outside the projection"
+
+
+def test_aitoff_valid_fraction_is_two_over_pi():
+    """Pins the geometry: an all-sky AIT frame is 2/pi valid, ~36% wasted.
+
+    Worth pinning as a number because it is the reason masking matters at all
+    — a third of the frame is not data.
+    """
+    mask = color_mod.projection_valid_mask(aitoff_header(shape=(128, 256)))
+    assert mask.mean() == pytest.approx(2 / np.pi, abs=0.01)
+
+
+def test_unmasked_zero_corners_skew_the_background_statistics():
+    """The bug this mask exists to prevent, in miniature.
+
+    Regression guard: on real Mellinger data the fake zeros moved the median
+    from 48.6 down to 30.6 and inflated sigma. Assert the direction of both.
+    """
+    header = aitoff_header()
+    mask = color_mod.projection_valid_mask(header)
+    data = all_sky_band(valid=mask)
+
+    whole_frame = np.median(data)
+    valid_only = np.median(data[mask])
+
+    assert valid_only > whole_frame, "zero corners must drag the median down"
+    assert data[~mask].max() == 0.0, "fixture sanity: corners really are zero"
+
+
+# --------------------------------------------------------------------------
+# composite_shared — one curve for all three channels
+# --------------------------------------------------------------------------
+
+def test_shared_preserves_relative_channel_brightness():
+    """The property that distinguishes shared from manual.
+
+    Same setup as test_manual_loses_relative_channel_brightness: one curve for
+    every channel must keep R dominant, where per-channel normalization does
+    not.
+    """
+    bright = synthetic_band(peak=60000, seed=1, nan_border=False)
+    dim = synthetic_band(peak=6000, seed=1, nan_border=False)
+
+    shared = color_mod.composite_shared(bright, dim, dim, "linear", 25.0, 100.0)
+    ratio = shared[..., 0].mean() / max(shared[..., 1].mean(), 1e-9)
+    assert ratio > 1.5, "shared should keep R clearly dominant"
+
+
+def test_shared_scales_every_channel_identically():
+    """Equal inputs must give equal outputs — i.e. grey stays grey."""
+    band = synthetic_band(seed=4, nan_border=False)
+    rgb = color_mod.composite_shared(band, band, band, "linear", 25.0, 100.0)
+    assert np.array_equal(rgb[..., 0], rgb[..., 1])
+    assert np.array_equal(rgb[..., 1], rgb[..., 2])
+
+
+def test_shared_writes_masked_pixels_black():
+    header = aitoff_header()
+    mask = color_mod.projection_valid_mask(header)
+    band = all_sky_band(valid=mask)
+
+    rgb = color_mod.composite_shared(band, band, band, "linear", 25.0, 100.0, valid=mask)
+    assert rgb[~mask].max() == 0, "out-of-projection pixels must render black"
+    assert rgb[mask].max() > 0, "the sky itself must not be blanked"
+
+
+def test_shared_takes_its_interval_from_valid_pixels_only():
+    """The masked and unmasked composites must actually differ.
+
+    If the mask were ignored, the zero corners would sit in the percentile
+    sample and pull vmin down, brightening the real sky.
+    """
+    header = aitoff_header()
+    mask = color_mod.projection_valid_mask(header)
+    band = all_sky_band(valid=mask)
+
+    masked = color_mod.composite_shared(band, band, band, "linear", 25.0, 100.0, valid=mask)
+    unmasked = color_mod.composite_shared(band, band, band, "linear", 25.0, 100.0)
+
+    assert masked[mask].mean() < unmasked[mask].mean(), (
+        "ignoring the corners lowers vmin, which brightens the sky"
+    )
+
+
+def test_shared_rejects_a_degenerate_interval():
+    flat = flat_band()
+    with pytest.raises(ValueError, match="interval is empty"):
+        color_mod.composite_shared(flat, flat, flat, "linear", 25.0, 100.0)
+
+
+def test_shared_rejects_data_with_no_finite_pixels():
+    nan = np.full((8, 8), np.nan)
+    with pytest.raises(ValueError, match="No finite pixels"):
+        color_mod.composite_shared(nan, nan, nan, "linear", 25.0, 100.0)

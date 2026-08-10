@@ -1,6 +1,76 @@
-phase: 3_complete + test_hardening
-date: 2026-07-27
+phase: 3_complete + test_hardening + all_sky
+date: 2026-08-10
 defaults_locked: true
+
+# --- All-sky panoramas (2026-08-10, THIS SESSION) ---
+all_sky: new `--all-sky` renders the whole sphere (the Milky Way as a band across
+  the sky, not a cutout). 360x180 deg, Aitoff projection, galactic coordinates.
+  TARGET is now OPTIONAL and only picks the centre longitude (default: galactic
+  centre). Cannot combine with --mast (errors).
+all_sky_why_two_new_params: fetch only ever sent position/survey/radius/pixels.
+  Whole-sky needs projection='Ait' (SkyView's default Tan is gnomonic and
+  diverges before covering a hemisphere) and coordinates='Galactic' (equatorial
+  puts the plane on a diagonal). Both now exposed as --projection/--coordinates
+  for ANY render; --all-sky is the preset that sets both + the geometry.
+all_sky_geometry: _geometry_kwargs in fetch.py has 2 modes. size_arcmin KEEPS its
+  old meaning (a RADIUS, doubled by astroquery -> --size 30 is a 60' field; all
+  tuned defaults assume it, do NOT "fix"). New field_arcmin=(w,h) is the FULL
+  extent, used for non-square frames; pixel count scaled to keep pixels square.
+astroquery_frame_bug: skyview.core.parse_coordinates does coord.fk5.to_string(),
+  i.e. sends FK5 always, but SkyView reads Position in whatever frame the
+  `coordinates` param names. With Galactic they disagree. _galactic_position()
+  leans into it: hands over a placeholder SkyCoord whose FK5 numbers ARE the
+  (l,b) wanted. Verified live: header comes back CTYPE1=GLON-AIT, CRVAL=l/b.
+  Placeholder RA/Dec are meaningless - sidecar records TRUE coords + explicit
+  galactic_l_deg/galactic_b_deg. Pinned by tests.
+aitoff_zero_corners: 36.34% (= 1 - 2/pi) of an all-sky Aitoff frame falls OUTSIDE
+  the projection. SkyView fills it with 0, NOT NaN -> invisible to clean_data,
+  poisons every percentile. Same class as the MAST NaN border, nastier because
+  zeros look legitimate. color.projection_valid_mask() recovers the true
+  footprint from the WCS (wcslib returns NaN world coords outside the
+  projection). Checked vs real data: 0 px disagree either direction. Returns
+  None for a normal Tan cutout so nothing else pays for it.
+  Mellinger unmasked->masked: R median 30.59->48.60, sigma 32.93->25.31.
+composite_shared: NEW third composite (VALID_COMPOSITES = lupton|manual|shared).
+  One IDENTICAL curve across all 3 channels, interval over all 3 together. The
+  only hue-preserving one: manual rescales per channel, lupton subtracts
+  per-channel black points. Interval p25 -> true max, LINEAR. --all-sky
+  defaults to it (ALL_SKY_COMPOSITE), lupton still the default elsewhere.
+why_lupton_failed_allsky: 2 separate mismatches, both real findings.
+  1. estimate_stretch assumes sigma = background NOISE; on an all-sky frame
+     (or a crowded field) sigma measures STRUCTURE. 67x sigma 33 = stretch 2200
+     on data whose full range is 0-255 -> black. Same thing killed the 2MASS
+     galactic-centre field: sigma 254 -> stretch 17003 -> black frame.
+  2. Mellinger is a PUBLISHED colour-balanced 8-bit RGB mosaic, not raw counts.
+     Lupton's per-channel black points re-balance an already-balanced image;
+     B has the widest spread so it saturated first -> whole sky went blue.
+  Interval numbers: p0 left it hazy grey; the usual p99 (=149 on 0-255 data)
+  blew the entire plane white; asinh/sqrt/log all washed out (data was already
+  stretched once by whoever built the mosaic).
+all_sky_survey_note: needs a genuinely all-sky survey. Mellinger Red/Green/Blue
+  (SkyView OtherOptical) for the visible Milky Way; 2MASS/WISE/IRAS/Planck/
+  ROSAT/0408MHz also work. DSS2 will NOT mosaic the sphere - warned in --help,
+  not enforced.
+all_sky_verified_by_eye:
+  - all-sky Mellinger RGB 4096x2048: bulge centred, Great Rift, both Magellanic
+    Clouds, Eta Carinae + Orion pink, M31 a smudge left. The intended picture.
+    docs/images/milkyway-allsky.png
+  - Sgr A* Mellinger RGB, 20 deg, --composite shared: Sagittarius star cloud,
+    Lagoon + Trifid red, dust lanes. docs/images/galactic-centre-optical.png
+all_sky_not_done: 2MASS near-IR galactic-centre field (10 deg) still unrendered -
+  first attempt came out black (see why_lupton_failed_allsky #1); the retry with
+  --composite shared was still fetching when the session ended. A 10 deg 2MASS
+  SkyView mosaic takes ~10-15 min. Data caches to .scratch/gc_2mass_1024.npy.
+tests_now: 174 -> 207 (all pass, <10s). +10 color (projection_valid_mask,
+  composite_shared), +6 fetch (_geometry_kwargs, pure), +15 cli (--all-sky,
+  --projection/--coordinates validation, galactic placeholder end-to-end).
+  Coverage: color.py still 100%, fetch 46->54%, cli 41->48%, TOTAL 56->59%.
+test_suite_is_NOT_network_free: found while working - tests/test_fetch.py::
+  test_fetch_m51_returns_valid_2d_array makes LIVE SIMBAD + SkyView calls. It
+  predates the integration marker and was never tagged, so the "network-free by
+  construction" claim in the old notes was wrong. Corrected in CAPABILITIES.md.
+  One-line fix: mark it @pytest.mark.integration. NOT done (would change what
+  the default run covers - your call).
 
 # --- Repo / git (NEW: project is now on GitHub) ---
 repo: public at https://github.com/AKhai47/skyrender (owner AKhai47). Was untracked
@@ -132,6 +202,8 @@ this_session: implemented + verified Phase 3 (MAST) end to end, then four rounds
   Docs synced: CAPABILITIES.md, README.md, CLAUDE.md, TUNING_NOTES.md, this file.
   Temp MAST downloads cleaned each round.
 next_task: phase 4 (Fink/ANTARES alert streams) per roadmap. Remaining polish if preferred:
+  finish the 2MASS galactic-centre IR field (see all_sky_not_done); mark
+  test_fetch.py integration (see test_suite_is_NOT_network_free);
   JWST via MAST; multi-tile mosaicking for the big galaxies; 2-filter color (currently a
   2-filter pointing collapses to grayscale); exercise the sigma-clip multi-exposure stack
   (coded but cap_per_filter=1 by default).

@@ -14,6 +14,7 @@ Verified with real fetches (`--survey` for grayscale, or via a palette):
 | 2MASS | J, H, K (near-IR) | All-sky |
 | GALEX | Near UV, Far UV | Partial — not all-sky like DSS/2MASS |
 | ROSAT | RASS-Cnt Broad (X-ray) | All-sky, grayscale only, tested on Sgr A* |
+| Mellinger | Red, Green, Blue | All-sky optical mosaic — a finished, colour-balanced image, not raw counts. The one to use for `--all-sky` |
 | **HST** (via `--mast`) | ACS/WFC, ACS/HRC, WFC3/UVIS, WFC3/IR, WFPC2 — broadband B/V/I + narrowband lines | **Pointing-based, not all-sky.** Only where Hubble has actually observed; per-pointing, not a mosaic |
 
 The first five come from SkyView (all-sky-ish cutout services). HST is different
@@ -38,6 +39,15 @@ relative brightness across channels. `--composite manual` (independent
 per-channel stretch) is more vivid but demonstrated to invert the
 dominant color on real data (M42 came out blue-white, not red) — use it
 for a punchy look, not for photometric accuracy.
+
+`--composite shared` is the third option: **one identical curve across all
+three channels**, with the interval taken over all three together. It is the
+only hue-preserving composite, because it never rescales one channel relative
+to another — `manual` does that per channel, `lupton` does it via per-channel
+black points. Use it when the source is already colour-balanced (an all-sky
+mosaic like Mellinger) or when the field is so crowded that Lupton's
+sigma-derived stretch misfires. Interval is p25 → true max, linear; see
+`TUNING_NOTES.md` for why those and not the usual p99.
 
 ## Known limitations
 
@@ -118,6 +128,35 @@ common grid, crop to the exposed field, sigma-clip-stack co-located exposures
   "total"/"detection" products. ~0.3–0.6 GB/target to a temp dir. Sidecar
   records full provenance (footprint, instruments, programs, filters, obs IDs).
 
+## All-sky panoramas — `--all-sky`
+
+`skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue"`
+renders the whole sphere: the Milky Way as a band across the sky, not a cutout
+of one object. TARGET becomes optional and only chooses which longitude sits in
+the middle (default: the galactic centre).
+
+- Sets three things at once: **360x180 degrees**, **Aitoff projection**
+  (`--projection Ait`) and **galactic coordinates** (`--coordinates
+  Galactic`). Tan, SkyView's default, cannot cover the sky at all; equatorial
+  coordinates put the plane on a diagonal. Explicit flags still override.
+- **Needs a genuinely all-sky survey.** Mellinger RGB for the visible Milky
+  Way; 2MASS, WISE, IRAS, Planck, `0408MHz` and ROSAT are also all-sky. A
+  tiled optical survey like DSS2 will not mosaic the whole sphere.
+- **Defaults to `--composite shared`**, not the locked `lupton` — see above and
+  `TUNING_NOTES.md`. The all-sky optical mosaics are finished images, and
+  Lupton re-balances them (Mellinger came out blue).
+- **36% of the frame is not data.** An Aitoff frame inscribes the sphere in its
+  bounding box, so the corners fall outside the projection — exactly `1 - 2/pi`.
+  SkyView returns them as **zeros, not NaN**, so they are invisible to
+  `clean_data` and poison every percentile. `color.projection_valid_mask`
+  recovers the true footprint from the WCS and the composite reports how much
+  it masked. This is the same trap as the MAST NaN border, one step nastier.
+- `--projection` and `--coordinates` also work on their own, on any render —
+  `--all-sky` is just the preset that sets both plus the geometry.
+
+`--all-sky` cannot be combined with `--mast` (HST fetches individual ~3 arcmin
+pointings; there is nothing all-sky about it) and errors if you try.
+
 ## `random`
 
 `skyrender random [--mast]` renders a random Messier object. With `--mast` it
@@ -126,24 +165,28 @@ one place a MAST→survey fallback is allowed.
 
 ## Testing
 
-`pip install -e ".[dev]"` then `pytest`. The default run is **unit-only and
-network-free** — 174 tests in <10s, no SkyView/MAST calls, no API quota. Any
-future live test must be marked `@pytest.mark.integration` (excluded by default;
-run with `pytest -m integration`).
+`pip install -e ".[dev]"` then `pytest`. 207 tests in <10s.
+
+Almost all of it is unit-only and network-free, but **one test is not**:
+`tests/test_fetch.py::test_fetch_m51_returns_valid_2d_array` makes live SIMBAD
+and SkyView calls. It predates the `integration` marker and was never tagged, so
+the claim elsewhere that the default run is network-free "by construction" is
+not currently true — it is network-free by *convention* everywhere except that
+one test. Marking it `@pytest.mark.integration` would close the gap.
 
 Line coverage (`pytest --cov=skyrender`), current:
 
 | Module | Coverage | Note |
 |---|---|---|
 | `render.py` | 100% | normalize/stretch/interval, PNG encoding, contact sheet |
-| `color.py` | 100% | alignment, black points, Lupton + manual compositing |
+| `color.py` | 100% | alignment, black points, Lupton + manual + shared compositing, projection mask |
 | `gallery.py` | 100% | slugify, path layout, sidecar round-trips |
 | `stats.py` | 100% | |
 | `resolve.py` | 86% | |
+| `fetch.py` | 54% | geometry kwargs fully covered; the SkyView calls need the network |
+| `cli.py` | 48% | arg parsing + every error path + mode dispatch covered; the render orchestration bodies need the network |
 | `mast.py` | 46% | pure selection/geometry logic covered; download/load/reproject paths need the network |
-| `fetch.py` | 46% | request wrappers; the SkyView calls need the network |
-| `cli.py` | 41% | arg parsing + every error path + mode dispatch covered; the render orchestration bodies need the network |
-| **Total** | **56%** | |
+| **Total** | **59%** | |
 
 The uncovered lines are almost entirely the network I/O the unit suite
 deliberately doesn't touch (see the coverage `Missing` column). The pure logic —
@@ -179,4 +222,10 @@ skyrender M8 --mast --mast-filter F547M              # force one filter (single 
 skyrender M31 --mast --mast-instrument ACS           # restrict to one instrument
 skyrender M8 --mast --frame sky                      # north-up instead of detector framing
 skyrender random --mast                              # random Messier, Hubble if available
+
+# all-sky
+skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue" --pixels 4096
+skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue" --projection Car
+skyrender "Sgr A*" --bands "Mellinger Red,Mellinger Green,Mellinger Blue" \
+    --composite shared --size 600 --pixels 1536      # 20 deg galactic centre field
 ```
