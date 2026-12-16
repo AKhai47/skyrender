@@ -16,6 +16,7 @@ from skyrender import color as color_mod
 from skyrender import fetch as fetch_mod
 from skyrender import gallery
 from skyrender import hips as hips_mod
+from skyrender import poster as poster_mod
 from skyrender import render
 from skyrender import stats as stats_mod
 from skyrender.resolve import ResolutionError, resolve
@@ -1232,11 +1233,80 @@ def _render_survey_grayscale(
     typer.echo(f"Saved {json_path}")
 
 
+poster_app = typer.Typer(add_completion=False)
+
+
+@poster_app.command()
+def poster(
+    target: str = typer.Argument(
+        ..., help="Object name or coordinates, same as the main command"
+    ),
+    size: float = typer.Option(
+        8, min=0.1, help="Field radius in arcminutes (8 = each panel is 16' across)"
+    ),
+    pixels: int = typer.Option(600, min=100, help="Size of each panel in pixels"),
+    title: Optional[str] = typer.Option(None, help="Heading (default: the target)"),
+    out: Path = typer.Option(Path("gallery"), help="Override output directory"),
+) -> None:
+    """Render one target from X-ray to radio as a six-panel poster."""
+    try:
+        coord, resolved_name = resolve(target)
+    except ResolutionError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1)
+
+    typer.echo(_position_line(target, resolved_name, coord))
+    typer.echo(f"Fetching {len(poster_mod.BANDS)} wavelengths...")
+
+    panels = poster_mod.fetch_panels(coord, size, pixels)
+    for panel in panels:
+        detail = panel.source.hips_id if panel.source else panel.problem
+        typer.echo(f"  {panel.band.name:14s} {detail}")
+
+    if all(panel.image is None for panel in panels):
+        typer.echo("Error: no wavelength could be loaded; nothing to render.", err=True)
+        raise typer.Exit(1)
+
+    subtitle = (
+        f"RA {coord.ra.deg:.3f}   Dec {coord.dec.deg:+.3f}   "
+        f"{2 * size:g} arcmin across   north up"
+    )
+    png_bytes = poster_mod.compose(panels, title or target, subtitle, pixels)
+
+    png_path, json_path = gallery.build_color_paths(
+        out, target, "poster", "multiwavelength", datetime.now(timezone.utc)
+    )
+    png_path.write_bytes(png_bytes)
+    gallery.write_sidecar(json_path, {
+        "target_input": target,
+        "resolved_name": resolved_name,
+        "ra_deg": coord.ra.deg,
+        "dec_deg": coord.dec.deg,
+        "source": "hips2fits",
+        "size_arcmin": size,
+        "pixels": pixels,
+        "panels": [
+            {
+                "band": panel.band.name,
+                "survey": panel.source.hips_id if panel.source else None,
+                "problem": panel.problem,
+            }
+            for panel in panels
+        ],
+        "rendered_utc": gallery.utc_now_iso(),
+    })
+    typer.echo(f"Saved {png_path}")
+    typer.echo(f"Saved {json_path}")
+
+
 def app() -> None:
-    """Entry point: dispatches to a subcommand (sweep, random) or default render."""
+    """Entry point: dispatches to a subcommand (sweep, random, poster) or default render."""
     if len(sys.argv) > 1 and sys.argv[1] == "sweep":
         sys.argv.pop(1)
         sweep_app()
+    elif len(sys.argv) > 1 and sys.argv[1] == "poster":
+        sys.argv.pop(1)
+        poster_app()
     elif len(sys.argv) > 1 and sys.argv[1] == "random":
         sys.argv.pop(1)
         random_app()

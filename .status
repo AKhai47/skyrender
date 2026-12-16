@@ -1,9 +1,16 @@
-phase: 3_complete + test_hardening + all_sky + hips2fits
+phase: 3_complete + test_hardening + all_sky + hips2fits + poster
 date: 2026-12-16
 defaults_locked: true
 
+# --- Multiwavelength poster (2026-12-16, THIS SESSION) ---
+poster: `skyrender poster <target>`, six HiPS panels with per-band fallbacks
+  (skyrender/poster.py). Verified by eye on M51 and Centaurus A. Built on branch
+  multiwavelength-poster, merged into main.
+poster_note: Pillow's built-in font has no micro sign, hence "microns" in captions.
+tests: 265 passing with the one untagged live test deselected.
+
 # --- Bug fixes + hips2fits (2026-12-16, THIS SESSION) ---
-branch: fix-bugs-add-hips2fits, off main. Not merged.
+branch: fix-bugs-add-hips2fits, merged into main (03135a1).
 hips: new `--hips` source (skyrender/hips.py), CDS hips2fits over plain HTTP
   (astroquery.hips2fits needs matplotlib, so it is not used). One science id ->
   grayscale, one colour id -> saved as is, three ids -> Lupton with each band
@@ -21,7 +28,6 @@ fixed: HST broadband black point/stretch measured over the empty drizzle border 
 hst_verified_by_eye: M51 --mast rendered with old and new code on the same files.
   Colour essentially unchanged (stretch 1.43 -> 1.30), no retune needed. Detector angle
   moved +2.75 -> +0.25 deg without the self-reprojection; fill still 93%.
-tests: 252 passing with the one untagged live test deselected.
 next_ideas (from the review): multiwavelength poster on top of --hips, JWST, web app.
 
 # --- All-sky panoramas (2026-08-10, THIS SESSION) ---

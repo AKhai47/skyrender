@@ -11,7 +11,7 @@ dependencies = [
     "astropy",
     "astroquery",
     "numpy",
-    "pillow",
+    "pillow>=10.1",
     "typer",
     "reproject",
     "requests",

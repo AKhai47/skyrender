@@ -231,6 +231,21 @@ Red,Mellinger Green,Mellinger Blue" --composite shared --size 600`. The
 Sagittarius star cloud, the Lagoon and Trifid nebulae in red, and the dust lanes
 of the Great Rift.*
 
+## Multiwavelength poster
+
+```bash
+skyrender poster M51
+skyrender poster M51 --title "M51, the Whirlpool Galaxy"
+skyrender poster "Centaurus A" --size 12
+```
+
+One target from X-ray to radio, as a six-panel poster: Chandra, GALEX, DSS2,
+2MASS, WISE and LOFAR, all fetched in parallel through hips2fits. Where a survey
+doesn't cover the target the panel tries a backup (ROSAT for X-ray; NVSS, then
+SUMSS in the south, for radio), and if nothing does, that panel says so and the
+rest still render. `--size` is a radius in arcminutes (default 8, a 16' field)
+and `--pixels` is the size of each panel (default 600).
+
 ## Hubble (MAST)
 
 ```bash

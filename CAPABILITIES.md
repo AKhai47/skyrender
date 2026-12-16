@@ -200,9 +200,19 @@ pointings; there is nothing all-sky about it) and errors if you try.
 tries Hubble first and falls back to survey data if HST has no coverage — the
 one place a MAST→survey fallback is allowed.
 
+## Multiwavelength poster — `poster`
+
+`skyrender poster M51` renders six panels (X-ray, UV, visible, near-IR, mid-IR,
+radio) into one PNG with a JSON sidecar recording which survey fed each panel.
+Sources and their fallback order live in `BANDS` in `skyrender/poster.py`.
+Verified live on M51 (LOFAR radio) and Centaurus A (falls back to SUMSS radio).
+Panels are stretched independently for display, so brightness is not comparable
+between wavelengths. Survey tile seams show through where they exist (visible in
+2MASS on Centaurus A).
+
 ## Testing
 
-`pip install -e ".[dev]"` then `pytest`. 253 tests in <10s.
+`pip install -e ".[dev]"` then `pytest`. 266 tests in <10s.
 
 Almost all of it is unit-only and network-free, but **one test is not**:
 `tests/test_fetch.py::test_fetch_m51_returns_valid_2d_array` makes live SIMBAD
