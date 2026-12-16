@@ -165,6 +165,27 @@ common grid, crop to the exposed field, sigma-clip-stack co-located exposures
   "total"/"detection" products. ~0.3–0.6 GB/target to a temp dir. Sidecar
   records full provenance (footprint, instruments, programs, filters, obs IDs).
 
+## JWST (MAST) — `--jwst`
+
+`skyrender M74 --jwst` renders public level 3 NIRCam or MIRI mosaics. Code is in
+`skyrender/jwst.py`.
+
+- Filters: longest → R, nearest the log-middle → G, shortest → B, from the wide
+  and medium bands at one pointing. Fewer than three → grayscale. Narrowband
+  only via `--jwst-filter`.
+- NIRCam by default when both cameras cover the target equally well;
+  `--jwst-instrument miri` for the dust view.
+- Files are up to ~5 GB each. The SCI plane is read with HTTP range requests
+  from MAST's public S3 copy and block-averaged while streaming (roughly
+  10–500 MB transferred per filter). No disk cache, so re-running re-reads.
+- `--pixels` is the approximate long side (default 2048; binning is by whole
+  factors, so the result is at or a bit under it). `--frame` works as for `--mast`.
+- Verified by eye: Pillars of Creation (NIRCam, ~1 min), M74 (NIRCam, ~35 s),
+  Stephan's Quintet (MIRI, ~35 s).
+- Known: MIRI frames keep visible background gradients and tile edges. Saturated
+  star cores are filled in white. One pointing only, no stitching across programs.
+- Errors if there is no coverage; never falls back to a survey.
+
 ## All-sky panoramas — `--all-sky`
 
 `skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue"`
@@ -212,7 +233,7 @@ between wavelengths. Survey tile seams show through where they exist (visible in
 
 ## Testing
 
-`pip install -e ".[dev]"` then `pytest`. 266 tests in <10s.
+`pip install -e ".[dev]"` then `pytest`. 303 tests in ~10s.
 
 Almost all of it is unit-only and network-free, but **one test is not**:
 `tests/test_fetch.py::test_fetch_m51_returns_valid_2d_array` makes live SIMBAD
@@ -248,7 +269,6 @@ guards a bug that already cost real debugging time.
 
 ## Not implemented yet
 
-- JWST imagery (MAST has it; Hubble is the current focus)
 - Full-galaxy HST mosaicking (single footprint only, by design)
 - Fink / ANTARES alert stream ingestion (phase 4)
 - Web UI

@@ -1,15 +1,28 @@
-phase: 3_complete + test_hardening + all_sky + hips2fits + poster
+phase: 3_complete + test_hardening + all_sky + hips2fits + poster + jwst
 date: 2026-12-16
 defaults_locked: true
 
-# --- Multiwavelength poster (2026-12-16, THIS SESSION) ---
+# --- JWST (2026-12-16, THIS SESSION) ---
+jwst: `skyrender <target> --jwst` (+ --jwst-filter, --jwst-instrument), skyrender/jwst.py.
+  Built on branch `jwst`, merged into main.
+jwst_how: level 3 i2d files are up to 5 GB, so the SCI plane is range-read from the
+  public S3 copy (path via MAST path_lookup; the MAST download endpoint also does ranges
+  but was ~15x slower) and block-averaged while streaming. Nothing cached on disk.
+jwst_verified_by_eye: Pillars (NIRCam F444W/F200W/F090W), M74 (NIRCam F444W/F200W/F115W),
+  Stephan's Quintet (MIRI F1500W/F1000W/F770W). Copies in gallery/2026-12-16/*jwst*.
+jwst_gotcha: filters must come from the same visit (o###) where possible; deepest-per-
+  filter paired two roll angles on Stephan's Quintet and left most of the frame black.
+user_preference: no web app; terminal use is fine (2026-12-16).
+tests: 302 passing with the one untagged live test deselected.
+
+# --- Multiwavelength poster (2026-12-16) ---
 poster: `skyrender poster <target>`, six HiPS panels with per-band fallbacks
   (skyrender/poster.py). Verified by eye on M51 and Centaurus A. Built on branch
   multiwavelength-poster, merged into main.
 poster_note: Pillow's built-in font has no micro sign, hence "microns" in captions.
 tests: 265 passing with the one untagged live test deselected.
 
-# --- Bug fixes + hips2fits (2026-12-16, THIS SESSION) ---
+# --- Bug fixes + hips2fits (2026-12-16) ---
 branch: fix-bugs-add-hips2fits, merged into main (03135a1).
 hips: new `--hips` source (skyrender/hips.py), CDS hips2fits over plain HTTP
   (astroquery.hips2fits needs matplotlib, so it is not used). One science id ->

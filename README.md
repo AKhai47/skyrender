@@ -246,6 +246,24 @@ SUMSS in the south, for radio), and if nothing does, that panel says so and the
 rest still render. `--size` is a radius in arcminutes (default 8, a 16' field)
 and `--pixels` is the size of each panel (default 600).
 
+## JWST (MAST)
+
+```
+skyrender "18h18m48s -13d50m24s" --jwst                      # Pillars of Creation, NIRCam color
+skyrender M74 --jwst                                         # spiral galaxy, NIRCam color
+skyrender "Stephan's Quintet" --jwst-instrument miri         # mid-infrared: dust instead of stars
+skyrender "Stephan's Quintet" --jwst-filter F770W            # one filter, grayscale
+skyrender M74 --jwst --pixels 4000                           # bigger output (default long side: 2048)
+```
+
+`--jwst` renders James Webb images from the same archive as Hubble. It picks one
+camera, one program and one pointing near the target, takes the longest, middle
+and shortest wavelength filters there as red, green and blue, and lines them up.
+It's infrared, so the colors are assigned. JWST's files run to several GB each,
+so only the science image is read, shrunk as it streams in, and nothing is saved
+to disk besides the render; a color image usually takes about a minute. Like
+`--mast`, it errors if JWST hasn't observed the target.
+
 ## Hubble (MAST)
 
 ```bash

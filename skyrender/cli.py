@@ -122,6 +122,14 @@ DEFAULT_FRAME = "detector"
 MAST_SINGLE_BAND_HI_PCT = 99.0
 MAST_NARROWBAND_HI_PCT = 99.5
 
+# JWST. Output long side in pixels unless --pixels says otherwise: the source
+# mosaics are ~10k px or more, so the survey default of 1024 throws away too much.
+JWST_DEFAULT_PIXELS = 2048
+JWST_RADIUS_ARCMIN = 3.0
+# Per-channel asinh clip points, as percentiles of each filter's valid pixels.
+JWST_LO_PCT = 5.0
+JWST_HI_PCT = 99.5
+
 # Messier catalog for `random`. Small and finite — a full-featured easter egg.
 MESSIER = [f"M{n}" for n in range(1, 111)]
 
@@ -143,7 +151,10 @@ def main(
         "https://aladin.cds.unistra.fr/hips/list",
     ),
     size: float = typer.Option(30, help="Field radius in arcminutes (30 = a 60' wide image)"),
-    pixels: int = typer.Option(1024, help="Output image size in pixels"),
+    pixels: Optional[int] = typer.Option(
+        None,
+        help="Output image size in pixels (default 1024; with --jwst, the long side, default 2048)",
+    ),
     stretch: str = typer.Option(
         DEFAULT_STRETCH, help="One of: linear, sqrt, log, asinh, sinh, power"
     ),
@@ -194,10 +205,21 @@ def main(
     mast_instrument: Optional[str] = typer.Option(
         None, help="Restrict MAST to one instrument (e.g. ACS, WFC3). Implies --mast."
     ),
+    jwst: bool = typer.Option(
+        False, "--jwst", help="Fetch JWST infrared imagery from MAST instead of a survey."
+    ),
+    jwst_filter: Optional[str] = typer.Option(
+        None, help="Force a single JWST filter (e.g. F444W). Implies --jwst, single-band."
+    ),
+    jwst_instrument: Optional[str] = typer.Option(
+        None,
+        help="NIRCam (near infrared: sharp, starry) or MIRI (mid infrared: dust). "
+        "Implies --jwst.",
+    ),
     frame: str = typer.Option(
         DEFAULT_FRAME,
         help="detector (native orientation, fills the frame) | sky (north-up). "
-        "Affects --mast only; survey cutouts are already north-up and filled.",
+        "Affects --mast and --jwst; survey cutouts are already north-up and filled.",
     ),
     projection: Optional[str] = typer.Option(
         None,
@@ -226,6 +248,36 @@ def main(
 
     if mast_filter is not None or mast_instrument is not None:
         mast = True
+    if jwst_filter is not None or jwst_instrument is not None:
+        jwst = True
+
+    if jwst:
+        clashes = [
+            flag for flag, used in [
+                ("--mast", mast),
+                ("--hips", hips is not None),
+                ("--survey", survey != "DSS2 Red"),
+                ("--color", color),
+                ("--bands", bands is not None),
+                ("--palette", palette != "natural"),
+                ("--composite", composite is not None),
+                ("--all-sky", all_sky),
+                ("--projection", projection is not None),
+                ("--coordinates", coordinates is not None),
+                ("--stats", show_stats),
+                ("--invert", invert),
+            ] if used
+        ]
+        if clashes:
+            typer.echo(
+                f"Error: --jwst can't be combined with {', '.join(clashes)}.", err=True
+            )
+            raise typer.Exit(1)
+        if pixels is not None and pixels < 100:
+            typer.echo("Error: --pixels must be at least 100 with --jwst.", err=True)
+            raise typer.Exit(1)
+    jwst_pixels = pixels or JWST_DEFAULT_PIXELS
+    pixels = 1024 if pixels is None else pixels
 
     if projection is not None and projection not in VALID_PROJECTIONS:
         typer.echo(
@@ -276,6 +328,19 @@ def main(
             "Error: --interval manual requires both --vmin and --vmax.", err=True
         )
         raise typer.Exit(1)
+
+    if jwst:
+        try:
+            coord, resolved_name = resolve(target)
+        except ResolutionError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(1)
+        typer.echo(_position_line(target, resolved_name, coord))
+        _render_jwst(
+            target, resolved_name, coord, jwst_filter, jwst_instrument,
+            jwst_pixels, frame, out,
+        )
+        raise typer.Exit(0)
 
     hips_ids: list[str] = []
     if hips is not None:
@@ -1034,6 +1099,79 @@ def _save_mast(
     }
     gallery.write_sidecar(json_path, metadata)
 
+    typer.echo(f"Saved {png_path}")
+    typer.echo(f"Saved {json_path}")
+
+
+def _render_jwst(
+    target, resolved_name, coord, jwst_filter, jwst_instrument, max_side, frame, out,
+) -> None:
+    """Render JWST imagery from MAST. Like --mast, never falls back to a survey."""
+    from skyrender import jwst as jwst_mod
+
+    try:
+        channels, meta = jwst_mod.build_channels(
+            coord,
+            radius_arcmin=JWST_RADIUS_ARCMIN,
+            forced_filter=jwst_filter,
+            forced_instrument=jwst_instrument,
+            max_side=max_side,
+            frame=frame,
+            log=typer.echo,
+        )
+    except jwst_mod.MastError as exc:
+        typer.echo(f"Error: JWST - {exc}", err=True)
+        raise typer.Exit(1)
+
+    scaled, per_channel = [], []
+    # Pixels every filter saw. Outside it a color would be made of only one or
+    # two channels, which shows up as colored slivers along the mosaic edges.
+    common = None
+    for data, _header, filt in channels:
+        valid = np.isfinite(data) & (data != 0.0)
+        if not valid.any():
+            typer.echo(f"Error: JWST - {filt} has no data in this frame.", err=True)
+            raise typer.Exit(1)
+        lo, hi = (float(v) for v in np.percentile(data[valid], [JWST_LO_PCT, JWST_HI_PCT]))
+        if not hi > lo:
+            hi = lo + 1.0
+        filled = np.where(valid, data, lo)
+        holes = jwst_mod.fill_saturated_holes(valid)
+        filled[holes] = hi
+        common = valid | holes if common is None else common & (valid | holes)
+        scaled.append(
+            render.normalize(filled, stretch="asinh", interval="manual", vmin=lo, vmax=hi)
+        )
+        per_channel.append({"filter": filt, "vmin": lo, "vmax": hi})
+
+    if len(scaled) == 3:
+        rgb_u8 = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
+        rgb_u8[~common] = 0
+        png_bytes = render.to_png_bytes_rgb(rgb_u8)
+        composite = "infrared"
+    else:
+        png_bytes = render.to_png_bytes(scaled[0])
+        composite = "grayscale"
+
+    png_path, json_path = gallery.build_color_paths(
+        out, target, "jwst", composite, datetime.now(timezone.utc)
+    )
+    png_path.write_bytes(png_bytes)
+    gallery.write_sidecar(json_path, {
+        "target_input": target,
+        "resolved_name": resolved_name,
+        "ra_deg": coord.ra.deg,
+        "dec_deg": coord.dec.deg,
+        "bands_rgb": [c[2] for c in channels],
+        "composite": composite,
+        "composite_params": {
+            "stretch": "asinh",
+            "percentiles": [JWST_LO_PCT, JWST_HI_PCT],
+            "per_channel": per_channel,
+        },
+        "rendered_utc": gallery.utc_now_iso(),
+        "mast": meta,
+    })
     typer.echo(f"Saved {png_path}")
     typer.echo(f"Saved {json_path}")
 
