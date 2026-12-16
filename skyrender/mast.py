@@ -579,11 +579,16 @@ def _stack_filter(
     shape = (int(target_header["NAXIS2"]), int(target_header["NAXIS1"]))
 
     layers = []
-    for p in paths:
-        data, header = _load_sci(p)
-        if header is first_header and ref_header is None:
-            layers.append(data)
-            continue
+    for i, p in enumerate(paths):
+        if i == 0:
+            data, header = first_data, first_header
+            if ref_header is None:
+                # This product *is* the reference grid; reprojecting it onto
+                # itself would only cost time and soften it.
+                layers.append(data)
+                continue
+        else:
+            data, header = _load_sci(p)
         reproj, _ = reproject_interp((data, WCS(header)), target_wcs, shape_out=shape)
         layers.append(np.asarray(reproj, dtype=np.float32))
 

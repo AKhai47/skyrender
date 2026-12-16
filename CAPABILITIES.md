@@ -22,6 +22,28 @@ in kind — a *catalog* of individual pointings, fetched from MAST; see the Hubb
 section below. `--list-surveys` prints SkyView's full list; above is only what's
 been exercised here.
 
+### CDS hips2fits — `--hips`
+
+A second cutout source, separate from SkyView. Takes one science HiPS id
+(grayscale), one colour HiPS id (saved as is), or three science ids in R,G,B
+order (Lupton, each band first scaled by its own background noise). Ids:
+https://aladin.cds.unistra.fr/hips/list. Verified live on M51:
+
+| `--hips` | Result |
+|---|---|
+| `CDS/P/2MASS/K` | Grayscale near-IR |
+| `CDS/P/DSS2/color` | Ready-made colour |
+| `CDS/P/PanSTARRS/DR1/color-i-r-g` | Ready-made colour |
+| `CDS/P/SDSS9/i,CDS/P/SDSS9/r,CDS/P/SDSS9/g` | Three-band colour, very good |
+| `CDS/P/2MASS/K,CDS/P/2MASS/H,CDS/P/2MASS/J` | Three-band infrared false color |
+
+- **Don't composite Pan-STARRS DR1 `i,r,g` as three ids** — `g` is stored on a
+  non-matching scale and the colour comes out wrong. Use `color-i-r-g`.
+- Partial coverage renders with a warning; no coverage is a `FetchError`; a
+  timeout or outage is a `ServiceError` and is never reported as a gap.
+- Not combinable with `--mast`, `--survey`, `--bands`, `--palette`, `--all-sky`,
+  `--projection`, `--coordinates`.
+
 ## Color band combinations
 
 | `--palette` | Bands (R,G,B) | Fallback |
@@ -81,10 +103,17 @@ sigma-derived stretch misfires. Interval is p25 → true max, linear; see
 - `fetch_multi` is all-or-nothing per band set — one missing/empty band
   fails the whole fetch, no partial-band rendering.
 - `natural` palette only: SDSS failure auto-retries as DSS2 Red/Blue +
-  synthetic green (logged to stdout).
+  synthetic green. A coverage gap is logged as such; a timeout or outage
+  warns that it is *not* a gap and is recorded in the sidecar as
+  `fallback_reason`.
+- SIMBAD down or busy → name lookup falls back to Sesame.
 - Band misalignment (reference-peak tracked per channel, not
   brightest-pixel-per-band) → warning only, render still proceeds.
 - `--interval manual` without both `--vmin`/`--vmax` → error, no fetch.
+- `--color` with `--interval manual` but not `--composite manual` → error, no
+  fetch. `--invert` and `--stats` work with `--color`; both are rejected with
+  `--mast`.
+- `--size` is a radius: `--size 30` is a 60′ field, on SkyView and `--hips`.
 
 ## Hubble (MAST) — `--mast`
 
@@ -173,7 +202,7 @@ one place a MAST→survey fallback is allowed.
 
 ## Testing
 
-`pip install -e ".[dev]"` then `pytest`. 207 tests in <10s.
+`pip install -e ".[dev]"` then `pytest`. 253 tests in <10s.
 
 Almost all of it is unit-only and network-free, but **one test is not**:
 `tests/test_fetch.py::test_fetch_m51_returns_valid_2d_array` makes live SIMBAD

@@ -15,6 +15,7 @@ from astropy.coordinates import SkyCoord
 from skyrender import color as color_mod
 from skyrender import fetch as fetch_mod
 from skyrender import gallery
+from skyrender import hips as hips_mod
 from skyrender import render
 from skyrender import stats as stats_mod
 from skyrender.resolve import ResolutionError, resolve
@@ -132,7 +133,15 @@ def main(
         '("13h29m52s +47d11m43s")',
     ),
     survey: str = typer.Option("DSS2 Red", help="SkyView survey name"),
-    size: float = typer.Option(30, help="Field of view in arcminutes"),
+    hips: Optional[str] = typer.Option(
+        None,
+        "--hips",
+        help="Fetch from CDS hips2fits instead of SkyView. One HiPS id "
+        '("CDS/P/2MASS/K", or a colour one like "CDS/P/DSS2/color"), or three '
+        "comma-separated ids in R,G,B order. Ids: "
+        "https://aladin.cds.unistra.fr/hips/list",
+    ),
+    size: float = typer.Option(30, help="Field radius in arcminutes (30 = a 60' wide image)"),
     pixels: int = typer.Option(1024, help="Output image size in pixels"),
     stretch: str = typer.Option(
         DEFAULT_STRETCH, help="One of: linear, sqrt, log, asinh, sinh, power"
@@ -251,7 +260,62 @@ def main(
         typer.echo(f"Error: --frame must be one of {sorted(VALID_FRAMES)}", err=True)
         raise typer.Exit(1)
 
+    if stretch not in VALID_STRETCHES:
+        typer.echo(
+            f"Error: --stretch must be one of {sorted(VALID_STRETCHES)}", err=True
+        )
+        raise typer.Exit(1)
+    if interval not in VALID_INTERVALS:
+        typer.echo(
+            f"Error: --interval must be one of {sorted(VALID_INTERVALS)}", err=True
+        )
+        raise typer.Exit(1)
+    if interval == "manual" and (vmin is None or vmax is None):
+        typer.echo(
+            "Error: --interval manual requires both --vmin and --vmax.", err=True
+        )
+        raise typer.Exit(1)
+
+    hips_ids: list[str] = []
+    if hips is not None:
+        hips_ids = [h.strip() for h in hips.split(",") if h.strip()]
+        if len(hips_ids) not in (1, 3):
+            typer.echo(
+                "Error: --hips takes one HiPS id, or three in R,G,B order.", err=True
+            )
+            raise typer.Exit(1)
+        clashes = [
+            flag for flag, used in [
+                ("--mast", mast),
+                ("--survey", survey != "DSS2 Red"),
+                ("--bands", bands is not None),
+                ("--palette", palette != "natural"),
+                ("--all-sky", all_sky),
+                ("--projection", projection is not None),
+                ("--coordinates", coordinates is not None),
+            ] if used
+        ]
+        if clashes:
+            typer.echo(
+                f"Error: --hips can't be combined with {', '.join(clashes)}.", err=True
+            )
+            raise typer.Exit(1)
+        if len(hips_ids) == 3:
+            color = True
+        elif color or composite is not None:
+            typer.echo(
+                "Error: a color composite from --hips needs three ids in R,G,B order. "
+                "(A colour HiPS such as CDS/P/DSS2/color works on its own, without --color.)",
+                err=True,
+            )
+            raise typer.Exit(1)
+
     if mast:
+        if show_stats or invert:
+            typer.echo(
+                "Error: --stats and --invert aren't supported with --mast.", err=True
+            )
+            raise typer.Exit(1)
         try:
             coord, resolved_name = resolve(target)
         except ResolutionError as exc:
@@ -287,6 +351,16 @@ def main(
         raise typer.Exit(1)
 
     if color:
+        effective_composite = composite or (
+            ALL_SKY_COMPOSITE if all_sky else DEFAULT_COMPOSITE
+        )
+        if interval == "manual" and effective_composite != "manual" and not show_stats:
+            typer.echo(
+                "Error: in color, --interval manual (--vmin/--vmax) only works "
+                "with --composite manual.",
+                err=True,
+            )
+            raise typer.Exit(1)
         try:
             coord, fetch_coord, resolved_name = _resolve_for_grid(
                 target, all_sky=all_sky, coordinates=coordinates
@@ -306,11 +380,15 @@ def main(
             pixels=pixels,
             bands=bands,
             palette=palette,
-            composite=composite
-            or (ALL_SKY_COMPOSITE if all_sky else DEFAULT_COMPOSITE),
+            composite=effective_composite,
             stretch=stretch,
             interval=interval,
             percentile=percentile,
+            vmin=vmin,
+            vmax=vmax,
+            invert=invert,
+            show_stats=show_stats,
+            hips_ids=hips_ids,
             projection=projection,
             coordinates=coordinates,
             field_arcmin=field_arcmin,
@@ -318,22 +396,6 @@ def main(
             out=out,
         )
         raise typer.Exit(0)
-
-    if stretch not in VALID_STRETCHES:
-        typer.echo(
-            f"Error: --stretch must be one of {sorted(VALID_STRETCHES)}", err=True
-        )
-        raise typer.Exit(1)
-    if interval not in VALID_INTERVALS:
-        typer.echo(
-            f"Error: --interval must be one of {sorted(VALID_INTERVALS)}", err=True
-        )
-        raise typer.Exit(1)
-    if interval == "manual" and (vmin is None or vmax is None):
-        typer.echo(
-            "Error: --interval manual requires both --vmin and --vmax.", err=True
-        )
-        raise typer.Exit(1)
 
     try:
         coord, fetch_coord, resolved_name = _resolve_for_grid(
@@ -345,38 +407,65 @@ def main(
 
     typer.echo(_position_line(target, resolved_name, coord))
 
+    if hips_ids:
+        survey = hips_ids[0]
     try:
-        data, header = fetch_mod.fetch(
-            fetch_coord,
-            survey,
-            size,
-            pixels,
-            projection=projection,
-            coordinates=coordinates,
-            field_arcmin=field_arcmin,
-        )
+        if hips_ids:
+            data, header = hips_mod.fetch_hips(coord, survey, size, pixels)
+        else:
+            data, header = fetch_mod.fetch(
+                fetch_coord,
+                survey,
+                size,
+                pixels,
+                projection=projection,
+                coordinates=coordinates,
+                field_arcmin=field_arcmin,
+            )
     except fetch_mod.FetchError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)
 
     typer.echo(f"Fetched {data.shape[0]}x{data.shape[1]} image from '{survey}'.")
 
+    if data.ndim == 3:
+        _save_hips_color_image(
+            target, resolved_name, coord, survey, size, pixels, data, header,
+            invert, show_stats, out,
+        )
+        raise typer.Exit(0)
+
+    finite = data[np.isfinite(data)] if hips_ids else None
+    if hips_ids:
+        _warn_partial_coverage(np.isfinite(data))
+
     cleaned = render.clean_data(data)
     data_min = float(np.nanmin(cleaned))
     data_max = float(np.nanmax(cleaned))
 
     if show_stats:
-        typer.echo(stats_mod.format_stats(stats_mod.compute_stats(cleaned)))
+        typer.echo(
+            stats_mod.format_stats(
+                stats_mod.compute_stats(cleaned if finite is None else finite)
+            )
+        )
         raise typer.Exit(0)
 
-    normalized = render.normalize(
-        cleaned,
-        stretch=stretch,
-        interval=interval,
-        percentile=percentile if interval == "percentile" else None,
-        vmin=vmin if interval == "manual" else None,
-        vmax=vmax if interval == "manual" else None,
-    )
+    if finite is not None and finite.size < data.size and interval != "manual":
+        # Take the limits from covered pixels only; the fill would skew them.
+        lo, hi = render.interval_limits(finite, interval, percentile)
+        normalized = render.normalize(
+            cleaned, stretch=stretch, interval="manual", vmin=lo, vmax=hi
+        )
+    else:
+        normalized = render.normalize(
+            cleaned,
+            stretch=stretch,
+            interval=interval,
+            percentile=percentile if interval == "percentile" else None,
+            vmin=vmin if interval == "manual" else None,
+            vmax=vmax if interval == "manual" else None,
+        )
 
     png_bytes = render.to_png_bytes(normalized, invert=invert)
 
@@ -391,6 +480,7 @@ def main(
         "resolved_name": resolved_name,
         "ra_deg": coord.ra.deg,
         "dec_deg": coord.dec.deg,
+        "source": "hips2fits" if hips_ids else "skyview",
         "survey": survey,
         "size_arcmin": size,
         "pixels": pixels,
@@ -410,6 +500,65 @@ def main(
 
     typer.echo(f"Saved {png_path}")
     typer.echo(f"Saved {json_path}")
+
+
+def _warn_partial_coverage(covered: np.ndarray) -> None:
+    missing = 1 - float(covered.mean())
+    if missing > 0.005:
+        typer.echo(
+            f"Warning: {missing:.0%} of the frame is outside this survey's coverage.",
+            err=True,
+        )
+
+
+def _save_hips_color_image(
+    target, resolved_name, coord, hips_id, size, pixels, rgb, header,
+    invert, show_stats, out,
+) -> None:
+    """Save a HiPS that is already a colour image. Nothing to stretch or composite."""
+    if show_stats:
+        typer.echo(
+            f"Error: '{hips_id}' is a finished colour image, so there are no "
+            "science pixel values for --stats.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    if invert:
+        rgb = 255 - rgb
+    png_path, json_path = gallery.build_color_paths(
+        out, target, hips_id, "asis", datetime.now(timezone.utc)
+    )
+    png_path.write_bytes(render.to_png_bytes_rgb(rgb))
+    gallery.write_sidecar(json_path, {
+        "target_input": target,
+        "resolved_name": resolved_name,
+        "ra_deg": coord.ra.deg,
+        "dec_deg": coord.dec.deg,
+        "source": "hips2fits",
+        "survey": hips_id,
+        "size_arcmin": size,
+        "pixels": pixels,
+        "composite": "none",
+        "inverted": invert,
+        "rendered_utc": gallery.utc_now_iso(),
+        "fits_header_subset": gallery.header_subset(header),
+    })
+    typer.echo(f"Saved {png_path}")
+    typer.echo(f"Saved {json_path}")
+
+
+def _fetch_hips_bands(coord, hips_ids, size, pixels):
+    """Three science HiPS -> the same (channels, meta) shape as _fetch_color_bands."""
+    channels = []
+    for hips_id in hips_ids:
+        data, header = hips_mod.fetch_hips(coord, hips_id, size, pixels)
+        if data.ndim != 2:
+            raise ValueError(
+                f"'{hips_id}' is already a colour image; use it on its own."
+            )
+        channels.append((data, header, hips_id))
+    return channels, {"palette": "hips", "false_color": True, "green_synthetic": False}
 
 
 def _galactic_position(coord: SkyCoord) -> SkyCoord:
@@ -534,8 +683,18 @@ def _fetch_color_bands(
             "false_color": False,
             "green_synthetic": False,
         }
-    except fetch_mod.FetchError:
-        typer.echo("No SDSS coverage here — falling back to DSS2 Red/Blue.")
+    except fetch_mod.FetchError as exc:
+        fallback_reason = None
+        if isinstance(exc, fetch_mod.ServiceError):
+            fallback_reason = str(exc)
+            typer.echo(
+                f"Warning: couldn't get SDSS ({exc})\n"
+                "Using DSS2 Red/Blue for now. This is not a coverage gap; "
+                "run again later for the SDSS image.",
+                err=True,
+            )
+        else:
+            typer.echo("No SDSS coverage here — falling back to DSS2 Red/Blue.")
         fetched = fetch_mod.fetch_multi(coord, DSS_BANDS, size, pixels, **grid)
         (r_data, r_header), (b_data, b_header) = fetched
         g_data = color_mod.synthesize_green(b_data, r_data, DSS_GREEN_BLUE_WEIGHT)
@@ -548,6 +707,7 @@ def _fetch_color_bands(
             "palette": "natural-dss",
             "false_color": False,
             "green_synthetic": True,
+            "fallback_reason": fallback_reason,
         }
 
 
@@ -555,6 +715,7 @@ def _render_color(
     target, resolved_name, coord, size, pixels, bands, palette, composite,
     stretch, interval, percentile, out, fetch_coord=None,
     projection=None, coordinates=None, field_arcmin=None, all_sky=False,
+    vmin=None, vmax=None, invert=False, show_stats=False, hips_ids=(),
 ) -> None:
     grid_kwargs = {
         "projection": projection,
@@ -562,20 +723,30 @@ def _render_color(
         "field_arcmin": field_arcmin,
     }
     try:
-        channels, meta = _fetch_color_bands(
-            fetch_coord if fetch_coord is not None else coord,
-            size,
-            pixels,
-            palette,
-            bands,
-            grid_kwargs=grid_kwargs,
-        )
+        if hips_ids:
+            channels, meta = _fetch_hips_bands(coord, hips_ids, size, pixels)
+        else:
+            channels, meta = _fetch_color_bands(
+                fetch_coord if fetch_coord is not None else coord,
+                size,
+                pixels,
+                palette,
+                bands,
+                grid_kwargs=grid_kwargs,
+            )
     except (fetch_mod.FetchError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1)
 
     band_names = [c[2] for c in channels]
     typer.echo(f"Fetched bands (R,G,B): {band_names}  palette: {meta['palette']}")
+
+    if show_stats:
+        for channel, (data, _h, name) in zip("RGB", channels):
+            typer.echo(f"\n{channel}: {name}")
+            values = data[np.isfinite(data)] if hips_ids else render.clean_data(data)
+            typer.echo(stats_mod.format_stats(stats_mod.compute_stats(values)))
+        return
 
     cleaned = [(render.clean_data(d), h) for d, h, _s in channels]
     aligned = color_mod.align_bands(cleaned)
@@ -587,6 +758,18 @@ def _render_color(
         )
 
     r, g, b = aligned
+
+    # hips2fits marks uncovered pixels NaN and puts every band on one grid, so
+    # background stats can skip them exactly.
+    covered = None
+    if hips_ids:
+        covered = np.logical_and.reduce([np.isfinite(d) for d, _h, _s in channels])
+        _warn_partial_coverage(covered)
+        if not covered.any():
+            typer.echo("Error: no part of the frame is covered by all three surveys.", err=True)
+            raise typer.Exit(1)
+        if covered.all():
+            covered = None
 
     # An all-sky projection leaves the frame corners outside the projection;
     # they arrive as zeros and would otherwise skew every statistic below.
@@ -603,7 +786,7 @@ def _render_color(
             stretch=stretch,
             percentile_lo=SHARED_PCT_LO,
             percentile_hi=SHARED_PCT_HI,
-            valid=valid,
+            valid=valid if covered is None else covered,
         )
         composite_params = {
             "stretch": stretch,
@@ -612,8 +795,25 @@ def _render_color(
             "masked_fraction": None if valid is None else float(1 - valid.mean()),
         }
     elif composite == "lupton":
-        black_points = [color_mod.estimate_black_point(c) for c in (r, g, b)]
-        lupton_stretch = color_mod.estimate_stretch(r, LUPTON_STRETCH_SIGMA_MULTIPLE)
+        samples = [c if covered is None else c[covered] for c in (r, g, b)]
+        channel_scale = None
+        if hips_ids:
+            # Arbitrary HiPS don't share units (Pan-STARRS g is ~500x its r and
+            # i, which rendered solid blue), so put each band in units of its
+            # own background noise first.
+            channel_scale = [
+                color_mod.estimate_stretch(s, 1.0) or float(np.std(s)) or 1.0
+                for s in samples
+            ]
+            r, g, b = (c / k for c, k in zip((r, g, b), channel_scale))
+            samples = [s / k for s, k in zip(samples, channel_scale)]
+        black_points = [color_mod.estimate_black_point(c) for c in samples]
+        lupton_stretch = color_mod.estimate_stretch(
+            samples[0], LUPTON_STRETCH_SIGMA_MULTIPLE
+        )
+        if hips_ids and not lupton_stretch > 0:
+            # A nearly constant red band clips to zero spread; Lupton divides by this.
+            lupton_stretch = LUPTON_STRETCH_SIGMA_MULTIPLE
         rgb_u8 = color_mod.composite_lupton(
             r, g, b, stretch=lupton_stretch, q=LUPTON_Q, minimum=black_points
         )
@@ -621,6 +821,23 @@ def _render_color(
             "stretch": lupton_stretch,
             "Q": LUPTON_Q,
             "minimum": black_points,
+        }
+        if channel_scale is not None:
+            composite_params["channel_scale"] = channel_scale
+    elif covered is not None and interval != "manual":
+        scaled, limits = [], []
+        for c in (r, g, b):
+            lo, hi = render.interval_limits(c[covered], interval, percentile)
+            scaled.append(
+                render.normalize(c, stretch=stretch, interval="manual", vmin=lo, vmax=hi)
+            )
+            limits.append([lo, hi])
+        rgb_u8 = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
+        composite_params = {
+            "stretch": stretch,
+            "interval": interval,
+            "percentile": percentile if interval == "percentile" else None,
+            "per_channel_limits": limits,
         }
     else:
         rgb_u8 = color_mod.composite_manual(
@@ -630,13 +847,19 @@ def _render_color(
             stretch=stretch,
             interval=interval,
             percentile=percentile if interval == "percentile" else None,
+            vmin=vmin if interval == "manual" else None,
+            vmax=vmax if interval == "manual" else None,
         )
         composite_params = {
             "stretch": stretch,
             "interval": interval,
             "percentile": percentile if interval == "percentile" else None,
+            "vmin": vmin if interval == "manual" else None,
+            "vmax": vmax if interval == "manual" else None,
         }
 
+    if invert:
+        rgb_u8 = 255 - rgb_u8
     png_bytes = render.to_png_bytes_rgb(rgb_u8)
 
     when = datetime.now(timezone.utc)
@@ -654,12 +877,15 @@ def _render_color(
         "size_arcmin": size,
         "pixels": pixels,
         **_grid_metadata(coord, projection, coordinates, field_arcmin, all_sky),
+        "source": "hips2fits" if hips_ids else "skyview",
         "palette": meta["palette"],
         "false_color": meta["false_color"],
         "green_synthetic": meta["green_synthetic"],
+        "fallback_reason": meta.get("fallback_reason"),
         "bands": {"R": band_names[0], "G": band_names[1], "B": band_names[2]},
         "composite": composite,
         "composite_params": composite_params,
+        "inverted": invert,
         "rendered_utc": gallery.utc_now_iso(),
         "reference_fits_header_subset": gallery.header_subset(ref_header),
     }
@@ -748,8 +974,13 @@ def _save_mast(
 
     elif len(cleaned) == 3:
         r, g, b = cleaned
-        black_points = [color_mod.estimate_black_point(c) for c in (r, g, b)]
-        lupton_stretch = color_mod.estimate_stretch(r, MAST_LUPTON_STRETCH_SIGMA_MULTIPLE)
+        # Stats from the raw channels' finite pixels: `cleaned` has the drizzle
+        # border filled with the minimum, which drags the background down.
+        finite = [d[np.isfinite(d) & (d != 0.0)] for d, _h, _lbl in channels]
+        black_points = [color_mod.estimate_black_point(f) for f in finite]
+        lupton_stretch = color_mod.estimate_stretch(
+            finite[0], MAST_LUPTON_STRETCH_SIGMA_MULTIPLE
+        )
         rgb_u8 = color_mod.composite_lupton(
             r, g, b, stretch=lupton_stretch, q=MAST_LUPTON_Q, minimum=black_points
         )
@@ -816,7 +1047,7 @@ def sweep(
         ..., help='Object name or coordinates, same as the main command'
     ),
     survey: str = typer.Option("DSS2 Red", help="SkyView survey name"),
-    size: float = typer.Option(30, help="Field of view in arcminutes"),
+    size: float = typer.Option(30, help="Field radius in arcminutes (30 = a 60' wide image)"),
     pixels: int = typer.Option(1024, help="Output image size in pixels"),
     out: Path = typer.Option(Path("gallery"), help="Override output directory"),
 ) -> None:
@@ -920,7 +1151,7 @@ random_app = typer.Typer(add_completion=False)
 @random_app.command()
 def random_target(
     survey: str = typer.Option("DSS2 Red", help="SkyView survey (used when not --mast)"),
-    size: float = typer.Option(30, help="Field of view in arcminutes (survey mode)"),
+    size: float = typer.Option(30, help="Field radius in arcminutes (survey mode)"),
     pixels: int = typer.Option(1024, help="Output image size in pixels (survey mode)"),
     mast: bool = typer.Option(
         False, "--mast", help="Try Hubble/MAST first; fall back to survey if no coverage."

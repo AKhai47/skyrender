@@ -329,21 +329,76 @@ def test_mast_takes_precedence_over_color(no_network, spy_mast, spy_color, tmp_p
 
 
 # --------------------------------------------------------------------------
-# known validation gap
+# options in color and mast modes
 # --------------------------------------------------------------------------
 
-def test_stretch_is_not_validated_on_the_color_path(no_network, spy_color, tmp_path):
-    """Documents a real inconsistency rather than asserting it is correct.
+@pytest.mark.parametrize("mode", ["--color", "--mast"])
+@pytest.mark.parametrize("flag", ["--stretch", "--interval"])
+def test_stretch_and_interval_are_validated_in_every_mode(
+    no_network, spy_color, spy_mast, tmp_path, mode, flag
+):
+    result = _run(["M51", mode, flag, "banana"], tmp_path)
+    assert result.exit_code == 1
+    assert f"{flag} must be one of" in result.output
+    assert not spy_color and not spy_mast
 
-    --stretch / --interval are validated only after the mast and color branches
-    have returned, so an invalid value passed alongside --color is not caught by
-    the CLI. It reaches normalize() and raises there instead, which still fails
-    the render but with a less friendly message and no exit-code guarantee.
-    Recorded so that tightening it is a deliberate, visible change.
-    """
-    result = _run(["M51", "--color", "--stretch", "banana"], tmp_path)
-    assert "--stretch must be one of" not in result.output
-    assert spy_color["stretch"] == "banana"
+
+@pytest.mark.parametrize("flag", ["--stats", "--invert"])
+def test_unsupported_mast_options_are_rejected(no_network, spy_mast, tmp_path, flag):
+    result = _run(["M51", "--mast", flag], tmp_path)
+    assert result.exit_code == 1
+    assert "aren't supported with --mast" in result.output
+    assert not spy_mast
+
+
+@pytest.fixture
+def color_bands(no_network, monkeypatch):
+    def fake_fetch_multi(coord, surveys, *a, **kw):
+        return [
+            (synthetic_band(shape=(32, 32), nan_border=False), wcs_header((32, 32)))
+            for _ in surveys
+        ]
+
+    monkeypatch.setattr(cli.fetch_mod, "fetch_multi", fake_fetch_multi)
+
+
+def test_color_stats_prints_each_band_and_writes_nothing(color_bands, tmp_path):
+    result = _run(["M51", "--color", "--stats"], tmp_path)
+    assert result.exit_code == 0, result.output
+    for label in ("R: SDSSi", "G: SDSSr", "B: SDSSg"):
+        assert label in result.output
+    assert not list(tmp_path.rglob("*.png"))
+
+
+def test_color_invert_inverts_the_image(color_bands, tmp_path):
+    from PIL import Image
+
+    assert _run(["M51", "--color"], tmp_path / "plain").exit_code == 0
+    assert _run(["M51", "--color", "--invert"], tmp_path / "inv").exit_code == 0
+    plain = np.asarray(Image.open(next((tmp_path / "plain").rglob("*.png"))))
+    inverted = np.asarray(Image.open(next((tmp_path / "inv").rglob("*.png"))))
+    np.testing.assert_array_equal(inverted, 255 - plain)
+    assert _sidecar(tmp_path / "inv")["inverted"] is True
+
+
+def test_color_manual_interval_passes_bounds_through(color_bands, tmp_path):
+    result = _run(
+        ["M51", "--composite", "manual", "--interval", "manual",
+         "--vmin", "100", "--vmax", "5000"],
+        tmp_path,
+    )
+    assert result.exit_code == 0, result.output
+    params = _sidecar(tmp_path)["composite_params"]
+    assert params["vmin"] == 100.0 and params["vmax"] == 5000.0
+
+
+def test_color_manual_interval_needs_the_manual_composite(color_bands, tmp_path):
+    result = _run(
+        ["M51", "--color", "--interval", "manual", "--vmin", "1", "--vmax", "2"],
+        tmp_path,
+    )
+    assert result.exit_code == 1
+    assert "only works with --composite manual" in result.output
 
 
 # --------------------------------------------------------------------------

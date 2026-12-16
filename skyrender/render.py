@@ -115,6 +115,19 @@ def normalize(
     return stretch_obj(scaled)
 
 
+def interval_limits(
+    values: np.ndarray, interval: str, percentile: float
+) -> tuple[float, float]:
+    """(vmin, vmax) that a named automatic interval picks for ``values``."""
+    interval_obj = {
+        "minmax": MinMaxInterval,
+        "zscale": ZScaleInterval,
+        "percentile": lambda: PercentileInterval(percentile),
+    }[interval]()
+    vmin, vmax = interval_obj.get_limits(values)
+    return float(vmin), float(vmax)
+
+
 def to_png_bytes(normalized: np.ndarray, invert: bool = False) -> bytes:
     """Convert a [0, 1] normalized array to PNG bytes.
 

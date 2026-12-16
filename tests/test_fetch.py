@@ -1,6 +1,11 @@
+from urllib.error import HTTPError
+
 import numpy as np
 import pytest
 from astropy import units as u
+
+from skyrender import cli
+from skyrender import fetch as fetch_mod
 
 from skyrender.fetch import FetchError, _geometry_kwargs, fetch
 from skyrender.resolve import resolve
@@ -51,6 +56,64 @@ def test_field_pixel_count_never_rounds_to_zero():
 def test_non_positive_field_dimensions_are_rejected(field):
     with pytest.raises(FetchError, match="must be positive"):
         _geometry_kwargs(0, 1024, field)
+
+
+# --------------------------------------------------------------------------
+# coverage gap vs. failed request
+# --------------------------------------------------------------------------
+
+def _skyview_raising(monkeypatch, exc):
+    def boom(**_kw):
+        raise exc
+
+    monkeypatch.setattr(fetch_mod.SkyView, "get_images", boom)
+
+
+def test_404_is_a_coverage_gap(monkeypatch):
+    _skyview_raising(monkeypatch, HTTPError("http://x", 404, "Not Found", {}, None))
+    with pytest.raises(FetchError, match="No coverage") as info:
+        fetch_mod.fetch_multi(None, ["SDSSr"], 5, 64)
+    assert not isinstance(info.value, fetch_mod.ServiceError)
+
+
+@pytest.mark.parametrize("exc", [
+    TimeoutError("read timed out"),
+    ConnectionError("connection reset"),
+    HTTPError("http://x", 503, "Service Unavailable", {}, None),
+])
+def test_timeouts_and_outages_are_service_errors(monkeypatch, exc):
+    _skyview_raising(monkeypatch, exc)
+    with pytest.raises(fetch_mod.ServiceError):
+        fetch_mod.fetch_multi(None, ["SDSSr"], 5, 64)
+    with pytest.raises(fetch_mod.ServiceError):
+        fetch_mod.fetch(None, "SDSSr", 5, 64)
+
+
+def test_unknown_survey_name_is_not_reported_as_an_outage(monkeypatch):
+    _skyview_raising(monkeypatch, ValueError("Survey is not among the surveys hosted"))
+    with pytest.raises(FetchError, match="rejected") as info:
+        fetch_mod.fetch(None, "DSS2 Redd", 5, 64)
+    assert not isinstance(info.value, fetch_mod.ServiceError)
+
+
+@pytest.mark.parametrize("error, says_no_coverage", [
+    (FetchError("No coverage"), True),
+    (fetch_mod.ServiceError("read timed out"), False),
+])
+def test_sdss_fallback_only_claims_no_coverage_when_true(
+    monkeypatch, capsys, error, says_no_coverage
+):
+    def fake(coord, surveys, *_a, **_kw):
+        if surveys == cli.SDSS_BANDS:
+            raise error
+        return [(np.ones((4, 4)), {}) for _ in surveys]
+
+    monkeypatch.setattr(fetch_mod, "fetch_multi", fake)
+    _channels, meta = cli._fetch_color_bands(None, 5, 4, "natural", None)
+    out = capsys.readouterr()
+    assert meta["palette"] == "natural-dss"
+    assert ("No SDSS coverage" in out.out) is says_no_coverage
+    assert (meta["fallback_reason"] is None) is says_no_coverage
 
 
 # --------------------------------------------------------------------------

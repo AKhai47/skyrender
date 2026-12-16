@@ -1,6 +1,28 @@
-phase: 3_complete + test_hardening + all_sky
-date: 2026-08-10
+phase: 3_complete + test_hardening + all_sky + hips2fits
+date: 2026-12-16
 defaults_locked: true
+
+# --- Bug fixes + hips2fits (2026-12-16, THIS SESSION) ---
+branch: fix-bugs-add-hips2fits, off main. Not merged.
+hips: new `--hips` source (skyrender/hips.py), CDS hips2fits over plain HTTP
+  (astroquery.hips2fits needs matplotlib, so it is not used). One science id ->
+  grayscale, one colour id -> saved as is, three ids -> Lupton with each band
+  divided by its own noise first.
+hips_verified_by_eye (M51): DSS2/color, 2MASS/K, SDSS9 i,r,g (best), 2MASS K,H,J,
+  PanSTARRS/DR1/color-i-r-g.
+hips_known_bad: PanSTARRS DR1 i,r,g as three separate ids. g comes back on a very
+  different scale from i and r; noise balancing helps but cores stay blue. Use color-i-r-g.
+fixed: HST broadband black point/stretch measured over the empty drizzle border (NaN
+  or 0); HST reference product reprojected onto itself; SDSS timeout reported as no
+  coverage (SkyView signals a real gap as HTTP 404); --invert/--stats ignored with
+  --color; color + --interval manual crashed; --stretch/--interval now validated in
+  every mode; --size help said field of view (it is a radius, behaviour unchanged);
+  name lookup falls back to Sesame when SIMBAD is down (it was, this day).
+hst_verified_by_eye: M51 --mast rendered with old and new code on the same files.
+  Colour essentially unchanged (stretch 1.43 -> 1.30), no retune needed. Detector angle
+  moved +2.75 -> +0.25 deg without the self-reprojection; fill still 93%.
+tests: 252 passing with the one untagged live test deselected.
+next_ideas (from the review): multiwavelength poster on top of --hips, JWST, web app.
 
 # --- All-sky panoramas (2026-08-10, THIS SESSION) ---
 all_sky: new `--all-sky` renders the whole sphere (the Milky Way as a band across

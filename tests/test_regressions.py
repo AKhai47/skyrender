@@ -207,3 +207,59 @@ def test_p99_keeps_the_faint_population_visible_where_p999_did_not():
 def test_single_band_default_percentile_is_p99():
     """The tuned default itself — changing it is what the bug was."""
     assert MAST_SINGLE_BAND_HI_PCT == 99.0
+
+
+# --------------------------------------------------------------------------
+# Bug 6: bug 4 again, on the colour path
+# --------------------------------------------------------------------------
+# The single-band and narrowband paths took their stats from finite pixels, but
+# broadband Lupton measured black points and stretch on the min-filled arrays.
+
+@pytest.mark.parametrize("fill", [np.nan, 0.0])
+def test_hst_color_stats_ignore_the_empty_border(monkeypatch, tmp_path, fill):
+    from skyrender import cli
+
+    rng = np.random.default_rng(6)
+    channels = []
+    for label in ("F814W", "F555W", "F435W"):
+        data = rng.normal(1.0, 0.2, (200, 200))
+        data[:, :110] = fill
+        channels.append((data, None, label))
+
+    seen = {}
+
+    def spy(r, g, b, stretch, q, minimum):
+        seen.update(stretch=stretch, minimum=minimum)
+        return np.zeros((*r.shape, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(cli.color_mod, "composite_lupton", spy)
+    cli._save_mast(
+        "M51", "M51", SkyCoord(202.47 * u.deg, 47.2 * u.deg), channels,
+        {"palette_mapping": "broadband-bvi"}, "linear", "percentile", 99.0, tmp_path,
+    )
+
+    assert seen["minimum"] == pytest.approx([1.0, 1.0, 1.0], abs=0.03)
+    expected = cli.MAST_LUPTON_STRETCH_SIGMA_MULTIPLE * 0.2
+    assert seen["stretch"] == pytest.approx(expected, rel=0.1)
+
+
+# --------------------------------------------------------------------------
+# Bug 7: the reference HST product was reprojected onto its own grid
+# --------------------------------------------------------------------------
+
+def test_reference_product_is_not_reprojected_onto_itself(monkeypatch, tmp_path):
+    from astropy.io import fits
+    from skyrender import mast as mast_mod
+    from tests.conftest import wcs_header
+
+    data = synthetic_band(shape=(32, 32), nan_border=False).astype(np.float32)
+    header = fits.Header(wcs_header((32, 32)))
+    path = tmp_path / "ref.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data, header, name="SCI")]).writeto(path)
+
+    def forbidden(*_a, **_kw):
+        raise AssertionError("reference product was reprojected")
+
+    monkeypatch.setattr(mast_mod, "reproject_interp", forbidden)
+    combined, _header = mast_mod._stack_filter([path], None)
+    np.testing.assert_array_equal(combined, data)

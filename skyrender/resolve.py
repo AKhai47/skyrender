@@ -34,10 +34,12 @@ def resolve(target: str) -> tuple[SkyCoord, str]:
     """Resolve a target name or coordinate string to a SkyCoord.
 
     Returns (coord, resolved_name). resolved_name is the input target for
-    coordinate input, or the SIMBAD main identifier for name input.
+    coordinate input, or the SIMBAD main identifier for name input (the input
+    target again if SIMBAD is unavailable and Sesame resolved it).
 
     Raises:
-        ResolutionError: if a name cannot be resolved via SIMBAD.
+        ResolutionError: if a name is unknown to SIMBAD, or SIMBAD is
+            unavailable and Sesame can't resolve the name either.
     """
     coord = _try_parse_coordinates(target)
     if coord is not None:
@@ -46,7 +48,14 @@ def resolve(target: str) -> tuple[SkyCoord, str]:
     try:
         result = Simbad.query_object(target)
     except Exception as exc:
-        raise ResolutionError(f"SIMBAD lookup for '{target}' failed: {exc}") from exc
+        # SIMBAD itself is down or busy. Sesame resolves the same names and
+        # has its own mirrors, so an outage doesn't take out every render.
+        try:
+            return SkyCoord.from_name(target), target
+        except Exception:
+            raise ResolutionError(
+                f"SIMBAD lookup for '{target}' failed: {exc}"
+            ) from exc
 
     if result is None or len(result) == 0:
         raise ResolutionError(

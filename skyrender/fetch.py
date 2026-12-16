@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.error import HTTPError
+
 import numpy as np
 from astropy import units as u
 from astropy.coordinates import SkyCoord
@@ -12,6 +14,27 @@ from astroquery.skyview import conf as skyview_conf
 
 class FetchError(Exception):
     """Raised when imagery cannot be fetched or is unusable."""
+
+
+class ServiceError(FetchError):
+    """Raised when the request itself failed (timeout, outage, server error).
+
+    Says nothing about coverage — callers must not report it as a gap.
+    """
+
+
+def _request_error(what: str, exc: Exception) -> FetchError:
+    # SkyView signals "this survey doesn't cover that position" as a 404 on the
+    # result file (seen live for SDSS at M31). Anything else is a failed request.
+    if isinstance(exc, ValueError):
+        # astroquery validates survey names before sending anything.
+        return FetchError(f"SkyView rejected {what}: {exc}")
+    if isinstance(exc, HTTPError) and exc.code == 404:
+        return FetchError(f"No coverage for {what} at this position.")
+    return ServiceError(
+        f"SkyView request failed for {what}: {type(exc).__name__}: {exc}. "
+        "The service may be slow or down; try again."
+    )
 
 
 def _geometry_kwargs(
@@ -87,9 +110,7 @@ def fetch(
             **_geometry_kwargs(size_arcmin, pixels, field_arcmin),
         )
     except Exception as exc:
-        raise FetchError(
-            f"SkyView request failed for survey '{survey}': {exc}"
-        ) from exc
+        raise _request_error(f"survey '{survey}'", exc) from exc
 
     if not images:
         raise FetchError(
@@ -146,9 +167,7 @@ def fetch_multi(
             **_geometry_kwargs(size_arcmin, pixels, field_arcmin),
         )
     except Exception as exc:
-        raise FetchError(
-            f"SkyView request failed for surveys {surveys}: {exc}"
-        ) from exc
+        raise _request_error(f"surveys {surveys}", exc) from exc
 
     if len(images) < len(surveys):
         missing = surveys[len(images):]

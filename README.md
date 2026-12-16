@@ -58,6 +58,10 @@ skyrender M42 --invert --out ./my_renders
 skyrender --list-surveys
 ```
 
+`--size` is the field **radius** in arcminutes: `--size 30` is an image 60′
+across. Names are resolved with SIMBAD, falling back to Sesame if SIMBAD is
+unavailable.
+
 Defaults are `--stretch linear --interval percentile --percentile 99.0`
 — tuned against real renders of M31, M51, and M42 (see
 `TUNING_NOTES.md`). They're a solid general starting point, not a
@@ -147,6 +151,40 @@ channel, whether green was synthesized, the composite method and all its
 parameters, and the reference WCS — there are more knobs here than
 grayscale, so reproducibility matters more, not less.
 
+With `--color`, `--invert` inverts the composite and `--stats` prints each
+band's pixel distribution instead of rendering. `--interval manual`
+(`--vmin`/`--vmax`) needs `--composite manual`; the other composites pick their
+own limits. If the SDSS request itself fails (timeout, outage), the DSS fallback
+still runs but warns that it isn't a coverage gap, and the sidecar records the
+error as `fallback_reason`.
+
+## More surveys (hips2fits)
+
+```bash
+skyrender M51 --hips CDS/P/2MASS/K --size 8                                      # science data -> grayscale
+skyrender M51 --hips CDS/P/DSS2/color --size 8                                   # colour survey -> saved as is
+skyrender M51 --hips CDS/P/PanSTARRS/DR1/color-i-r-g --size 8                    # Pan-STARRS colour
+skyrender M51 --hips "CDS/P/SDSS9/i,CDS/P/SDSS9/r,CDS/P/SDSS9/g" --size 8        # three bands, R,G,B
+skyrender M51 --hips "CDS/P/2MASS/K,CDS/P/2MASS/H,CDS/P/2MASS/J" --size 8        # infrared false color
+```
+
+`--hips` fetches from [CDS hips2fits](https://alasky.cds.unistra.fr/hips-image-services/hips2fits)
+instead of SkyView, which opens up the hundreds of surveys
+[listed by CDS](https://aladin.cds.unistra.fr/hips/list). One science id renders
+as grayscale with the usual stretch/interval flags, one colour id is saved as
+is, and three science ids (R,G,B) are composited with Lupton after each band is
+scaled by its own background noise. It can't be combined with `--mast`,
+`--survey`, `--bands`, `--palette`, `--all-sky`, `--projection` or
+`--coordinates`.
+
+A partly covered frame renders with a warning saying how much is missing. No
+coverage at all is an error, reported separately from the service timing out or
+being down.
+
+Not every set of bands composites well: Pan-STARRS DR1 `i`, `r`, `g` as three
+separate ids gives bad colour, because `g` is stored on a non-matching scale.
+Use the ready-made `CDS/P/PanSTARRS/DR1/color-i-r-g` instead.
+
 ## All-sky
 
 ```bash
@@ -224,7 +262,8 @@ for coverage and limits, `TUNING_NOTES.md` for the tuning.
 the detector's rectangle sits tilted inside the frame with big black corners.
 The default `detector` rotates back to the native orientation so the exposure
 fills the frame; `sky` keeps north-up and is the only framing whose pixels still
-match the recorded WCS.
+match the recorded WCS. `--stats` and `--invert` aren't supported with `--mast`
+and are rejected.
 
 **Expect large downloads.** Hubble science products are 100 MB+ each — a
 three-filter color render pulls roughly 0.3–1.5 GB depending on the instrument

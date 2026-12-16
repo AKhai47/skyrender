@@ -204,13 +204,18 @@ def composite_manual(
     stretch: str,
     interval: str,
     percentile: float | None,
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> np.ndarray:
     """Stretch each channel independently with normalize(), then stack.
 
     Returns a uint8 HxWx3 array.
     """
     channels = [
-        render.normalize(c, stretch=stretch, interval=interval, percentile=percentile)
+        render.normalize(
+            c, stretch=stretch, interval=interval, percentile=percentile,
+            vmin=vmin, vmax=vmax,
+        )
         for c in (r, g, b)
     ]
     stacked = np.stack(channels, axis=-1)
