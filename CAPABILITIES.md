@@ -186,6 +186,34 @@ common grid, crop to the exposed field, sigma-clip-stack co-located exposures
   star cores are filled in white. One pointing only, no stitching across programs.
 - Errors if there is no coverage; never falls back to a survey.
 
+## Zoom video — `zoom`
+
+`skyrender zoom "Pillars of Creation"` writes an H.264 MP4. Code is in
+`skyrender/zoom.py`; encoding uses the ffmpeg binary bundled with `imageio-ffmpeg`.
+
+- Every layer is a north-up TAN image centred on the same point, so a frame is
+  just scale + roll. The closing shot is the largest 16:9 rectangle that fits
+  inside the Hubble/JWST overlap, unless the target has a hand-picked one
+  (`FRAMINGS` in `zoom.py`; the Pillars of Creation does).
+- Over-bright survey frames are auto-exposed (DSS is burned out inside bright
+  nebulae), and the survey dims behind a telescope image once it arrives.
+- Hubble is nudged onto JWST by star cross-correlation before the crossfade.
+- Each telescope uses the same automatic pointing/filter choice as `--mast` and
+  `--jwst`, so a bad automatic pick there is a bad ending here. `--no-hubble` /
+  `--no-jwst` drop one.
+- A few names that aren't catalog names are built in (`NICKNAMES` in `zoom.py`).
+
+## What's up tonight — `tonight`
+
+`skyrender tonight "Denver, CO"`. Code is in `skyrender/tonight.py`.
+
+- Darkness = sun below -12 degrees (falls back to -6 and says so).
+- Objects come from a built-in list of ~40 showpieces, both hemispheres; no SIMBAD.
+  Ranked by brightness, altitude, equipment needed and moonlight.
+- City lookup and cloud forecast need Open-Meteo; `"lat,lon"` works without the lookup,
+  and a missing forecast only drops the clouds line.
+- Pictures are DSS2 color via hips2fits.
+
 ## All-sky panoramas — `--all-sky`
 
 `skyrender --all-sky --bands "Mellinger Red,Mellinger Green,Mellinger Blue"`
@@ -233,7 +261,7 @@ between wavelengths. Survey tile seams show through where they exist (visible in
 
 ## Testing
 
-`pip install -e ".[dev]"` then `pytest`. 303 tests in ~10s.
+`pip install -e ".[dev]"` then `pytest`. 375 tests.
 
 Almost all of it is unit-only and network-free, but **one test is not**:
 `tests/test_fetch.py::test_fetch_m51_returns_valid_2d_array` makes live SIMBAD

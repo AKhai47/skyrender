@@ -246,6 +246,35 @@ SUMSS in the south, for radio), and if nothing does, that panel says so and the
 rest still render. `--size` is a radius in arcminutes (default 8, a 16' field)
 and `--pixels` is the size of each panel (default 600).
 
+## Zoom video
+
+```
+skyrender zoom "Pillars of Creation"         # Milky Way -> surveys -> Hubble -> JWST, as an MP4
+skyrender zoom M74 --seconds 40              # slower
+skyrender zoom "18h18m51s -13d50m00s" --no-hubble
+```
+
+Starts 55 degrees wide and dives into the target. It uses the Mellinger Milky Way
+survey, then the Digitized Sky Survey, then Hubble and James Webb if they have
+observed the spot, and crossfades from Hubble to Webb at the end. Without either
+telescope it stops on the survey. 1080p by default (`--height 720` is quicker).
+The first run on a target can take half an hour or more, mostly Hubble downloads
+(about 1.5 GB), which are cached.
+
+## What's up tonight
+
+```
+skyrender tonight "Denver, CO"
+skyrender tonight "Paris, France" --pictures 5
+skyrender tonight "40.7,-74.0" --date 2027-01-15 --pictures 0
+```
+
+Prints when it gets dark, the moon, the cloud forecast, which planets are up and
+the best deep-sky objects for that night (when to look, which direction, and
+whether you need binoculars or a telescope), then renders pictures of the top few.
+The city lookup and forecast come from [Open-Meteo](https://open-meteo.com); the
+rest is computed locally.
+
 ## JWST (MAST)
 
 ```

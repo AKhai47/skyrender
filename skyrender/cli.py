@@ -126,9 +126,6 @@ MAST_NARROWBAND_HI_PCT = 99.5
 # mosaics are ~10k px or more, so the survey default of 1024 throws away too much.
 JWST_DEFAULT_PIXELS = 2048
 JWST_RADIUS_ARCMIN = 3.0
-# Per-channel asinh clip points, as percentiles of each filter's valid pixels.
-JWST_LO_PCT = 5.0
-JWST_HI_PCT = 99.5
 
 # Messier catalog for `random`. Small and finite — a full-featured easter egg.
 MESSIER = [f"M{n}" for n in range(1, 111)]
@@ -1005,12 +1002,11 @@ def _asinh_valid(data, hi_pct: float):
     return normalized, vmin, vmax
 
 
-def _save_mast(
-    target, resolved_name, coord, channels, meta,
-    stretch, interval, percentile, out,
-) -> None:
-    """Composite already-aligned MAST channels and write PNG + provenance sidecar."""
-    band_names = [c[2] for c in channels]
+def _composite_mast(channels, meta):
+    """Already-aligned MAST channels -> (image, composite name, params).
+
+    image is uint8 HxWx3 for color and a [0, 1] float array for a single band.
+    """
     cleaned = [render.clean_data(d) for d, _h, _lbl in channels]
     narrowband = str(meta.get("palette_mapping", "")).startswith("narrowband")
 
@@ -1027,8 +1023,7 @@ def _save_mast(
             norm, vmin, vmax = _asinh_valid(data, MAST_NARROWBAND_HI_PCT)
             scaled.append(norm)
             per_channel.append({"filter": label, "vmin": vmin, "vmax": vmax})
-        rgb_u8 = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
-        png_bytes = render.to_png_bytes_rgb(rgb_u8)
+        image = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
         composite = "narrowband"
         composite_params = {
             "stretch": "asinh",
@@ -1047,10 +1042,9 @@ def _save_mast(
         lupton_stretch = color_mod.estimate_stretch(
             finite[0], MAST_LUPTON_STRETCH_SIGMA_MULTIPLE
         )
-        rgb_u8 = color_mod.composite_lupton(
+        image = color_mod.composite_lupton(
             r, g, b, stretch=lupton_stretch, q=MAST_LUPTON_Q, minimum=black_points
         )
-        png_bytes = render.to_png_bytes_rgb(rgb_u8)
         composite = "lupton"
         composite_params = {
             "stretch": lupton_stretch,
@@ -1066,16 +1060,31 @@ def _save_mast(
         # lets those giants saturate (correct — they're the brightest stars) and
         # spends the range on the population that actually shows the cluster. It
         # also sharpens M8's nebula without blowing it. See TUNING_NOTES.md.
-        normalized, vmin, vmax = _asinh_valid(
+        image, vmin, vmax = _asinh_valid(
             channels[0][0], MAST_SINGLE_BAND_HI_PCT
         )
-        png_bytes = render.to_png_bytes(normalized)
         composite = "grayscale"
         composite_params = {
             "stretch": "asinh", "interval": "manual", "vmin": vmin, "vmax": vmax,
             "note": f"vmin=median, vmax=p{MAST_SINGLE_BAND_HI_PCT} over valid pixels",
         }
 
+    return image, composite, composite_params
+
+
+def _save_mast(
+    target, resolved_name, coord, channels, meta,
+    stretch, interval, percentile, out,
+) -> None:
+    """Composite already-aligned MAST channels and write PNG + provenance sidecar."""
+    band_names = [c[2] for c in channels]
+    image, composite, composite_params = _composite_mast(channels, meta)
+    if image.ndim == 3:
+        png_bytes = render.to_png_bytes_rgb(image)
+    else:
+        png_bytes = render.to_png_bytes(image)
+
+    narrowband = str(meta.get("palette_mapping", "")).startswith("narrowband")
     if narrowband:
         palette_label = "hstnarrow"
     else:
@@ -1123,34 +1132,17 @@ def _render_jwst(
         typer.echo(f"Error: JWST - {exc}", err=True)
         raise typer.Exit(1)
 
-    scaled, per_channel = [], []
-    # Pixels every filter saw. Outside it a color would be made of only one or
-    # two channels, which shows up as colored slivers along the mosaic edges.
-    common = None
-    for data, _header, filt in channels:
-        valid = np.isfinite(data) & (data != 0.0)
-        if not valid.any():
-            typer.echo(f"Error: JWST - {filt} has no data in this frame.", err=True)
-            raise typer.Exit(1)
-        lo, hi = (float(v) for v in np.percentile(data[valid], [JWST_LO_PCT, JWST_HI_PCT]))
-        if not hi > lo:
-            hi = lo + 1.0
-        filled = np.where(valid, data, lo)
-        holes = jwst_mod.fill_saturated_holes(valid)
-        filled[holes] = hi
-        common = valid | holes if common is None else common & (valid | holes)
-        scaled.append(
-            render.normalize(filled, stretch="asinh", interval="manual", vmin=lo, vmax=hi)
-        )
-        per_channel.append({"filter": filt, "vmin": lo, "vmax": hi})
+    try:
+        image, _valid, per_channel = jwst_mod.to_image(channels)
+    except jwst_mod.MastError as exc:
+        typer.echo(f"Error: JWST - {exc}", err=True)
+        raise typer.Exit(1)
 
-    if len(scaled) == 3:
-        rgb_u8 = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
-        rgb_u8[~common] = 0
-        png_bytes = render.to_png_bytes_rgb(rgb_u8)
+    if image.ndim == 3:
+        png_bytes = render.to_png_bytes_rgb(image)
         composite = "infrared"
     else:
-        png_bytes = render.to_png_bytes(scaled[0])
+        png_bytes = render.to_png_bytes(image)
         composite = "grayscale"
 
     png_path, json_path = gallery.build_color_paths(
@@ -1166,7 +1158,7 @@ def _render_jwst(
         "composite": composite,
         "composite_params": {
             "stretch": "asinh",
-            "percentiles": [JWST_LO_PCT, JWST_HI_PCT],
+            "percentiles": [jwst_mod.LO_PCT, jwst_mod.HI_PCT],
             "per_channel": per_channel,
         },
         "rendered_utc": gallery.utc_now_iso(),
@@ -1437,14 +1429,216 @@ def poster(
     typer.echo(f"Saved {json_path}")
 
 
+tonight_app = typer.Typer(add_completion=False)
+
+TONIGHT_HIPS = "CDS/P/DSS2/color"
+
+
+@tonight_app.command()
+def tonight(
+    place: str = typer.Argument(
+        ..., help='A city ("Denver", "Portland, ME", "Paris, France") or "lat,lon"'
+    ),
+    pictures: int = typer.Option(3, min=0, help="How many of the best objects to render"),
+    show: int = typer.Option(6, min=1, help="How many objects to list"),
+    day: Optional[str] = typer.Option(
+        None, "--date", help="Plan another night instead, e.g. 2027-01-15"
+    ),
+    pixels: int = typer.Option(1200, min=100, help="Size of each picture in pixels"),
+    out: Path = typer.Option(Path("gallery"), help="Override output directory"),
+) -> None:
+    """What you can see from your city after dark tonight, with pictures of the best."""
+    from datetime import date as date_cls
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from skyrender import tonight as tonight_mod
+
+    chosen = None
+    if day is not None:
+        try:
+            chosen = date_cls.fromisoformat(day)
+        except ValueError:
+            typer.echo("Error: --date should look like 2027-01-15.", err=True)
+            raise typer.Exit(1)
+
+    try:
+        where = tonight_mod.find_place(place)
+    except tonight_mod.TonightError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1)
+
+    now = datetime.now(ZoneInfo(where.tz))
+    night_of = chosen or tonight_mod.which_day(now)
+    night = tonight_mod.plan_night(
+        where, night_of, not_before=None if chosen else now
+    )
+    clouds = None
+    if night.start is not None:
+        clouds = tonight_mod.cloud_cover(where, night.start, night.end)
+
+    typer.echo(tonight_mod.describe(where, night_of, night, clouds, show))
+
+    best = night.objects[:pictures]
+    if not best:
+        return
+    typer.echo(f"\nRendering the top {len(best)}...")
+    for sighting in best:
+        obj = sighting.obj
+        coord = SkyCoord(obj.ra * u.deg, obj.dec * u.deg)
+        try:
+            data, header = hips_mod.fetch_hips(coord, TONIGHT_HIPS, obj.radius_arcmin, pixels)
+        except fetch_mod.FetchError as exc:
+            typer.echo(f"  {obj.name}: couldn't get a picture ({exc})", err=True)
+            continue
+        png_path, json_path = gallery.build_color_paths(
+            out, obj.name, "tonight", "dss2", datetime.now(timezone.utc)
+        )
+        png_path.write_bytes(render.to_png_bytes_rgb(data))
+        gallery.write_sidecar(json_path, {
+            "target_input": obj.name,
+            "resolved_name": obj.catalog_id,
+            "ra_deg": obj.ra,
+            "dec_deg": obj.dec,
+            "source": "hips2fits",
+            "survey": TONIGHT_HIPS,
+            "size_arcmin": obj.radius_arcmin,
+            "pixels": pixels,
+            "night_of": night_of.isoformat(),
+            "rendered_utc": gallery.utc_now_iso(),
+            "fits_header_subset": gallery.header_subset(header),
+        })
+        typer.echo(f"  {obj.name} -> {png_path}")
+
+
+zoom_app = typer.Typer(add_completion=False)
+
+
+def _zoom_telescopes(coord, hubble: bool, webb: bool):
+    """Fetch whichever of Hubble and JWST has the target. Missing ones are skipped."""
+    from skyrender import jwst as jwst_mod
+    from skyrender import mast as mast_mod
+    from skyrender import zoom as zoom_mod
+
+    scopes = []
+    if hubble:
+        typer.echo("Looking for Hubble images (the first time can take several minutes)...")
+        try:
+            channels, meta = mast_mod.build_channels(
+                coord, radius_arcmin=MAST_RADIUS_ARCMIN, frame="sky", log=typer.echo
+            )
+        except mast_mod.MastError as exc:
+            typer.echo(f"  No Hubble for this one ({exc})")
+        else:
+            image, _composite, _params = _composite_mast(channels, meta)
+            if image.ndim == 2:
+                gray = np.clip(image * 255, 0, 255).astype(np.uint8)
+                image = np.dstack([gray] * 3)
+            valid = np.logical_and.reduce(
+                [np.isfinite(d) & (d != 0.0) for d, _h, _f in channels]
+            )
+            scopes.append(zoom_mod.Telescope(image, valid, channels[0][1], "Hubble"))
+    if webb:
+        typer.echo("Looking for James Webb images...")
+        try:
+            channels, _meta = jwst_mod.build_channels(
+                coord, radius_arcmin=JWST_RADIUS_ARCMIN, frame="sky",
+                max_side=zoom_mod.JWST_PIXELS, log=typer.echo,
+            )
+            image, valid, _per_channel = jwst_mod.to_image(channels)
+        except jwst_mod.MastError as exc:
+            typer.echo(f"  No James Webb for this one ({exc})")
+        else:
+            if image.ndim == 2:
+                gray = np.clip(image * 255, 0, 255).astype(np.uint8)
+                image = np.dstack([gray] * 3)
+            scopes.append(
+                zoom_mod.Telescope(image, valid, channels[0][1], "James Webb, infrared")
+            )
+    return scopes
+
+
+@zoom_app.command()
+def zoom(
+    target: str = typer.Argument(
+        ..., help='Object name or coordinates, e.g. "Pillars of Creation", M51'
+    ),
+    seconds: float = typer.Option(26, min=4, max=300, help="Length of the video"),
+    fps: int = typer.Option(30, min=10, max=60, help="Frames per second"),
+    height: int = typer.Option(1080, min=240, max=2160, help="Video height; width is 16:9"),
+    hubble: bool = typer.Option(True, "--hubble/--no-hubble", help="Include Hubble if it has the target"),
+    webb: bool = typer.Option(True, "--jwst/--no-jwst", help="Include JWST if it has the target"),
+    out: Path = typer.Option(Path("gallery"), help="Override output directory"),
+) -> None:
+    """Make a video that zooms from the wide sky into a target, ending on Hubble and JWST."""
+    from skyrender import zoom as zoom_mod
+
+    query = zoom_mod.NICKNAMES.get(target.strip().lower(), target)
+    try:
+        coord, resolved_name = resolve(query)
+    except ResolutionError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1)
+    typer.echo(_position_line(target, resolved_name, coord))
+
+    telescopes = _zoom_telescopes(coord, hubble, webb)
+    if telescopes:
+        typer.echo("Lining up the images...")
+        center, end_width, roll, scope_layers = zoom_mod.build_telescope_layers(
+            telescopes, log=typer.echo,
+            framing=zoom_mod.FRAMINGS.get(target.strip().lower()),
+        )
+    else:
+        center, end_width, roll, scope_layers = coord, zoom_mod.SURVEY_ONLY_END_DEG, 0.0, []
+
+    try:
+        surveys = zoom_mod.fetch_survey_layers(center, end_width, log=typer.echo)
+    except fetch_mod.FetchError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1)
+
+    width = int(round(height * 16 / 9 / 2)) * 2
+    size = (width, height - height % 2)
+    mp4_path, json_path = gallery.build_color_paths(
+        out, target, "zoom", "video", datetime.now(timezone.utc)
+    )
+    mp4_path = mp4_path.with_suffix(".mp4")
+    typer.echo(f"Making the video ({seconds:g} seconds, {size[0]}x{size[1]})...")
+    frames = zoom_mod.write_video(
+        mp4_path, seconds, fps, size, surveys, scope_layers, end_width, roll, log=typer.echo
+    )
+    gallery.write_sidecar(json_path, {
+        "target_input": target,
+        "resolved_name": resolved_name,
+        "ra_deg": center.icrs.ra.deg,
+        "dec_deg": center.icrs.dec.deg,
+        "telescopes": [layer.label for layer in scope_layers],
+        "start_width_deg": zoom_mod.START_WIDTH_DEG,
+        "end_width_deg": end_width,
+        "seconds": seconds,
+        "fps": fps,
+        "size": list(size),
+        "frames": frames,
+        "rendered_utc": gallery.utc_now_iso(),
+    })
+    typer.echo(f"Saved {mp4_path}")
+    typer.echo(f"Saved {json_path}")
+
+
 def app() -> None:
-    """Entry point: dispatches to a subcommand (sweep, random, poster) or default render."""
+    """Entry point: dispatches to a subcommand or the default render."""
     if len(sys.argv) > 1 and sys.argv[1] == "sweep":
         sys.argv.pop(1)
         sweep_app()
     elif len(sys.argv) > 1 and sys.argv[1] == "poster":
         sys.argv.pop(1)
         poster_app()
+    elif len(sys.argv) > 1 and sys.argv[1] == "tonight":
+        sys.argv.pop(1)
+        tonight_app()
+    elif len(sys.argv) > 1 and sys.argv[1] == "zoom":
+        sys.argv.pop(1)
+        zoom_app()
     elif len(sys.argv) > 1 and sys.argv[1] == "random":
         sys.argv.pop(1)
         random_app()

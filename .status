@@ -1,8 +1,26 @@
-phase: 3_complete + test_hardening + all_sky + hips2fits + poster + jwst
+phase: 3_complete + test_hardening + all_sky + hips2fits + poster + jwst + tonight + zoom
 date: 2026-12-16
 defaults_locked: true
 
-# --- JWST (2026-12-16, THIS SESSION) ---
+# --- tonight + zoom (2026-12-16) ---
+tonight: `skyrender tonight "<city>"`, skyrender/tonight.py. Open-Meteo for geocoding and
+  clouds, astropy for everything else, built-in object list (no SIMBAD).
+zoom: `skyrender zoom <target>`, skyrender/zoom.py. MP4 via imageio-ffmpeg (new dependency,
+  with tzdata). All layers share one tangent point; see the module docstring.
+mast_fix: F657N (WFC3/UVIS Ha+NII) was missing from _NARROWBAND, so program 13926 (the 2014
+  Pillars of Creation) was passed over for a set of single exposures full of cosmic rays.
+mast_fix_2: one program can tile a target with several visits (13926 has six on the
+  Pillars). _download_products now prefers the visit whose s_region has the target
+  furthest inside it; before, the largest file won and could miss the target entirely.
+  s_ra/s_dec on HAP rows are the program mean, so they cannot be used for this.
+zoom_verified_by_eye: Pillars of Creation, incl. Hubble->Webb alignment. Its closing shot
+  is hand-picked (zoom.FRAMINGS); other targets get the automatic framing.
+sky_frame_wcs: with frame="sky", mast/jwst build_channels now shift CRPIX for the crop,
+  so the returned header matches the returned pixels.
+git: built on branch tonight-and-zoom, merged into main and pushed.
+tests: 375 passing with the one untagged live test deselected.
+
+# --- JWST (2026-12-16) ---
 jwst: `skyrender <target> --jwst` (+ --jwst-filter, --jwst-instrument), skyrender/jwst.py.
   Built on branch `jwst`, merged into main.
 jwst_how: level 3 i2d files are up to 5 GB, so the SCI plane is range-read from the

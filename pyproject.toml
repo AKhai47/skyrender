@@ -15,6 +15,8 @@ dependencies = [
     "typer",
     "reproject",
     "requests",
+    "imageio-ffmpeg",
+    "tzdata",
 ]
 
 [project.optional-dependencies]

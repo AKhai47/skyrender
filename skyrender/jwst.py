@@ -27,6 +27,7 @@ from reproject import reproject_interp
 from scipy import ndimage
 
 from skyrender import mast as mast_mod
+from skyrender import render
 from skyrender.mast import MastError
 
 
@@ -420,6 +421,8 @@ def _build_channels(
             ]
     shared = np.logical_and.reduce([np.isfinite(d) for d, _h, _f in channels])
     rsl, csl = mast_mod._crop_to_valid(np.where(shared, 1.0, np.nan))
+    if frame == "sky":
+        channels = [(d, mast_mod._cropped_header(h, rsl, csl), f) for d, h, f in channels]
     channels = [(d[rsl, csl], h, f) for d, h, f in channels]
     fill = mast_mod._fill_fraction(shared[rsl, csl].astype(np.float32))
     log(
@@ -450,6 +453,45 @@ def _build_channels(
         ),
     }
     return channels, meta
+
+
+# Per-channel asinh clip points, as percentiles of each filter's valid pixels.
+LO_PCT = 5.0
+HI_PCT = 99.5
+
+
+def to_image(channels):
+    """Scale aligned channels for display.
+
+    Returns (image, valid, per_channel). image is uint8 HxWx3 for three
+    channels and a [0, 1] float array for one; valid marks the pixels every
+    filter saw (saturated star cores count as seen).
+    """
+    scaled, per_channel = [], []
+    # Outside the common area a color would be made of only one or two
+    # channels, which shows up as colored slivers along the mosaic edges.
+    common = None
+    for data, _header, filt in channels:
+        valid = np.isfinite(data) & (data != 0.0)
+        if not valid.any():
+            raise MastError(f"{filt} has no data in this frame.")
+        lo, hi = (float(v) for v in np.percentile(data[valid], [LO_PCT, HI_PCT]))
+        if not hi > lo:
+            hi = lo + 1.0
+        filled = np.where(valid, data, lo)
+        holes = fill_saturated_holes(valid)
+        filled[holes] = hi
+        common = valid | holes if common is None else common & (valid | holes)
+        scaled.append(
+            render.normalize(filled, stretch="asinh", interval="manual", vmin=lo, vmax=hi)
+        )
+        per_channel.append({"filter": filt, "vmin": lo, "vmax": hi})
+
+    if len(scaled) == 3:
+        rgb = np.clip(np.stack(scaled, axis=-1) * 255.0, 0, 255).astype(np.uint8)
+        rgb[~common] = 0
+        return rgb, common, per_channel
+    return scaled[0], common, per_channel
 
 
 def fill_saturated_holes(valid: np.ndarray, max_fraction: float = 0.001) -> np.ndarray:

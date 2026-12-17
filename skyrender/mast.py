@@ -75,6 +75,7 @@ _CHANNEL_PREF = {
 _NARROWBAND = {
     "F469N": ("HeII", 469), "F487N": ("Hb", 487), "F502N": ("OIII", 502),
     "F631N": ("OI", 631), "F645N": ("cont", 645), "F656N": ("Ha", 656),
+    "F657N": ("Ha", 657),  # WFC3/UVIS's Ha+NII filter (the 2014 Pillars of Creation)
     "F658N": ("NII", 658), "F660N": ("NII", 660), "F673N": ("SII", 673),
     "F953N": ("SIII", 953), "F128N": ("PaB", 1282), "F164N": ("FeII", 1644),
 }
@@ -394,9 +395,38 @@ def _load_sci(path: Path) -> tuple[np.ndarray, Header]:
     return data, header
 
 
+def _target_margin(s_region, coord: SkyCoord) -> Optional[float]:
+    """How far inside an observation's footprint ``coord`` sits, in arcmin.
+
+    Distance to the nearest edge of the ``s_region`` polygon, negative when the
+    coordinate is outside it. None if there is no polygon to read.
+    """
+    best = None
+    for part in str(s_region).upper().split("POLYGON")[1:]:
+        try:
+            v = np.array(part.replace("ICRS", "").replace("J2000", "").split(), dtype=float)
+        except ValueError:
+            continue
+        if v.size < 6 or v.size % 2:
+            continue
+        x = ((v[0::2] - coord.ra.deg + 180) % 360 - 180) * np.cos(coord.dec.radian) * 60
+        y = (v[1::2] - coord.dec.deg) * 60
+        x1, y1 = np.roll(x, -1), np.roll(y, -1)
+        dx, dy = x1 - x, y1 - y
+        len2 = dx * dx + dy * dy
+        t = np.clip(-(x * dx + y * dy) / np.where(len2 > 0, len2, 1), 0, 1)
+        dist = float(np.hypot(x + t * dx, y + t * dy).min())
+        crossing = (y > 0) != (y1 > 0)
+        xi = x - y * dx / np.where(dy != 0, dy, 1)
+        inside = int((crossing & (xi > 0)).sum()) % 2 == 1
+        margin = dist if inside else -dist
+        best = margin if best is None else max(best, margin)
+    return best
+
+
 def _download_products(
     footprint_obs, filters: list[str], tmpdir: Path, cap_per_filter: int,
-    log: Callable[[str], None] = _echo,
+    log: Callable[[str], None] = _echo, target: Optional[SkyCoord] = None,
 ) -> dict[str, list[Path]]:
     """Download drizzled science products for each filter, capped per filter.
 
@@ -454,8 +484,23 @@ def _download_products(
         if not sane:
             log(f"  MAST: {filt}: no filter-specific drizzled product; skipping")
             continue
-        # Largest within the sane range first = most complete single-tile drc.
-        order = sorted(sane, key=lambda i: _size(sci[i]), reverse=True)
+        # One program often tiles a target with several overlapping visits, and
+        # the biggest file may not contain the target at all. Prefer the visit
+        # with the target furthest inside it (to the nearest quarter arcminute),
+        # then the largest = most complete single-tile drc.
+        margins: dict[str, int] = {}
+        if target is not None and "s_region" in rows.colnames:
+            for row in rows:
+                margin = _target_margin(row["s_region"], target)
+                if margin is not None:
+                    margins[str(row["obs_id"])] = round(margin * 4)
+
+        def _rank(i):
+            r = sci[i]
+            obs_id = str(r["obs_id"]) if "obs_id" in sci.colnames else ""
+            return (margins.get(obs_id, 0), _size(r))
+
+        order = sorted(sane, key=_rank, reverse=True)
         seen: set[str] = set()
         picks = []
         for i in order:
@@ -562,6 +607,14 @@ def _crop_to_valid(data: np.ndarray) -> tuple[slice, slice]:
     return slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1)
 
 
+def _cropped_header(header: Header, rows: slice, cols: slice) -> Header:
+    """``header`` adjusted for an image cropped to ``[rows, cols]``."""
+    out = header.copy()
+    out["CRPIX1"] = out["CRPIX1"] - (cols.start or 0)
+    out["CRPIX2"] = out["CRPIX2"] - (rows.start or 0)
+    return out
+
+
 def _stack_filter(
     paths: list[Path], ref_header: Optional[Header]
 ) -> tuple[np.ndarray, Header]:
@@ -633,7 +686,7 @@ def build_channels(
     )
 
     downloaded = _download_products(
-        footprint, filters, tmpdir, cap_per_filter, log=log
+        footprint, filters, tmpdir, cap_per_filter, log=log, target=coord
     )
     filters = [f for f in filters if f in downloaded]  # drop any that yielded nothing
     if not filters:
@@ -668,6 +721,8 @@ def build_channels(
     # Crop all channels to the reference field's exposed bounding box.
     ref_data = channels[0][0]
     rsl, csl = _crop_to_valid(ref_data)
+    if frame == "sky":
+        channels = [(d, _cropped_header(h, rsl, csl), lbl) for (d, h, lbl) in channels]
     channels = [(d[rsl, csl], h, lbl) for (d, h, lbl) in channels]
 
     cropped_ref = channels[0][0]
